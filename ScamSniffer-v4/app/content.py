@@ -4,7 +4,9 @@ https://www.scamshield.gov.sg/bank-s-anti-scam-hotline/ - re-check them now and 
 CHECKED = "24 Dec 2026"
 
 # Public default. Trained volunteers are given their own reporting channel: set that link in Settings.
-FORM = {"name": "SPF i-Witness form", "url": "https://www.police.gov.sg/i-witness"}
+FORM = {"name": "Cyber Guardian Plus Reporting Form", "url": "https://form.gov.sg/6a0bd8bd90a168375f20ec88"}
+# The first question of that form, in its own words
+NATURES = ["Scam content", "Illegal Gambling Content", "Vice Content", "Child Sexual Abuse Material", "Drug-Related Information", "Providing information on other criminal activity"]
 
 # Based on the Cyber Citizens on Patrol FAQ (ncpc.org.sg and police.gov.sg), read on 24 Dec 2026.
 RULES = ["Observe only. Never message, call, join, buy from or test a suspected scammer.",
@@ -12,7 +14,8 @@ RULES = ["Observe only. Never message, call, join, buy from or test a suspected 
          "Record it straight away: screenshot, web address, account name, date and time. Scammers delete quickly.",
          "Report through the official channel. Do not post accusations or names in public.",
          "It is an offence to give the police false information on purpose. Write what you saw, not what you guess.",
-         "Danger to someone right now? Call 999. This app and i-Witness are not for emergencies."]
+         "Never capture, save or share child sexual abuse material. Note only the address, and ask your SPF contact how to report it.",
+         "Danger to someone right now? Call 999. This app and the reporting form are not for emergencies."]
 PLATFORM_HELP = {
     "Facebook": "Open the post or page > … > Report > Scam, fraud or false information.", "Instagram": "Open the post or profile > … > Report > Scam, fraud or spam.",
     "Telegram": "Open the channel > ⋮ > Report. Impersonation can also be reported to the @notoscam account.", "WhatsApp": "Open the contact or group info > Report.",

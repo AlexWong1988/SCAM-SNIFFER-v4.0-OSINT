@@ -1,5 +1,5 @@
 """Run:  runtime\\python.exe tests\\run_tests.py    (offline, uses a temporary data folder)"""
-import base64, http.client, io, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, time, unittest, urllib.parse, zipfile
+import base64, http.client, io, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -91,7 +91,31 @@ class Files(unittest.TestCase):
         for u in ("http://127.0.0.1/", "http://localhost/", "http://2130706433/", "http://[::1]/"): self.assertNotIn(200, [c["status"] for c in net.visit(u)["chain"]])
 
 
+class Concurrency(unittest.TestCase):
+    def test_threads_never_mix_results(self):
+        v = vault.Vault(tempfile.mkdtemp()); v.setup("alex", "Alex", "correct horse 9"); uid = v.db.execute("SELECT id FROM users").fetchone()["id"]; bad, stop = [], time.time() + 3
+        def read():
+            while time.time() < stop:
+                try:
+                    if v.user(uid)["username"] != "alex": bad.append("wrong row")
+                    sum(r["n"] for r in v.all("osint").values())
+                except Exception as e: bad.append(repr(e))
+        def write(k):
+            i = 0
+            while time.time() < stop: v.put("osint", f"{k}-{i % 500}", {"n": i}); i += 1
+        ts = [threading.Thread(target=read) for _ in range(6)] + [threading.Thread(target=write, args=(k,)) for k in range(2)]
+        [t.start() for t in ts]; [t.join() for t in ts]; v.close(); self.assertEqual(bad[:3], [])
+
+
 class Forensics(unittest.TestCase):
+    def test_guardian_form(self):
+        c = {"link": "https://www.facebook.com/ads/?id=1&utm=x", "account": "Rich SG", "channel": "Facebook", "type": "job", "seen": "2026-12-24T10:00", "summary": "", "evidence": [],
+             "text": "Join https://t.me/richsg or https://wa.me/6591234567 or http://pay.top/a?b=c#d and https://www.carousell.sg/p/1 mail a@pay.top https://www.dbs.com.sg",
+             "assessment": {"indicators": {"telegram": ["@richsg"], "phone": ["+6591234567", "+6581112222"], "email": ["a@pay.top"], "domain": ["pay.top"]}}}
+        w = {x["label"]: x["values"] for x in reporting.guardian_form(c)["where"]}
+        self.assertEqual(w, {"Facebook": ["https://www.facebook.com/ads/?id=1&utm=x", "Rich SG"], "Telegram": ["https://t.me/richsg"], "WhatsApp": ["+6591234567"], "Website": ["http://pay.top/a?b=c#d"],
+                             "Others": ["Carousell: https://www.carousell.sg/p/1"], "Email Address": ["a@pay.top"], reporting.PHONES: ["+6581112222"]})
+
     def test_metadata(self):
         import struct
         def tiff():
@@ -187,7 +211,10 @@ class App(unittest.TestCase):
         # reports
         b = self.call("report/build", {"ids": [c["id"]]}, "vol.one")[1]
         self.assertIn("dbs-verify[.]top", b["group"]); self.assertNotIn("http://dbs-verify.top", b["group"])
-        self.assertIn("http://dbs-verify.top/login", next(f["value"] for f in b["form"] if f["label"] == "Details")); self.assertIn("i-witness", b["form_url"])
+        self.assertIn("http://dbs-verify.top/login", next(f["value"] for f in b["form"] if f["label"] == "Details")); self.assertTrue(b["guardian"]); self.assertIn("form.gov.sg", b["form_url"])
+        ans = b["items"][0]["answers"]; self.assertEqual(ans["nature"], "Scam content"); self.assertIn("http://dbs-verify.top/login", next(w["values"] for w in ans["where"] if w["label"] == "Website"))
+        self.assertEqual(self.call("case/update", {"id": c["id"], "nature": "nonsense"}, "vol.one")[0], 400)
+        self.call("case/update", {"id": c["id"], "nature": "Illegal Gambling Content"}, "vol.one"); self.assertIn("malicious", self.call("report/build", {"ids": [c["id"]]}, "vol.one")[1]["items"][0]["answers"]["why_label"]); self.call("case/update", {"id": c["id"], "nature": "Scam content"}, "vol.one")
         self.assertEqual(self.call("report/build", {"ids": [c["id"]]}, "vol.two")[0], 404)
         self.assertEqual(self.call("report/sent", {"ids": [c["id"]], "to": "spf", "ref": "IW-1"}, "vol.one")[0], 200)
         got = self.call("case/get", {"id": c["id"]}, "vol.one")[1]["case"]; self.assertEqual((got["status"], got["reports"][0]["ref"]), ("reported", "IW-1"))
@@ -202,6 +229,7 @@ class App(unittest.TestCase):
         self.assertGreaterEqual(self.call("case/get", {"id": y["id"]}, "vol.one")[1]["case"]["assessment"]["score"], 60)
         self.assertIn("Submitted to the police form: 1", self.call("report/summary", {"days": 7}, "lead1")[1]["text"])
         self.assertEqual(self.call("settings/save", {"form_url": "javascript:alert(1)"})[0], 400); self.assertEqual(self.call("settings/save", {"form_url": "https://form.gov.sg/abc"})[0], 200)
+        self.call("settings/save", {"form_url": "https://www.police.gov.sg/i-witness"}); self.assertIn("6a0bd8bd90a168375f20ec88", self.call("settings")[1]["form_url"])
         # share file round trip
         s, b = self.call("bundle/export", {"passphrase": "sharing words 1"}, "lead1"); raw = base64.b64decode(b["b64"])
         self.assertEqual(self.call("case/delete", {"id": c["id"]})[0], 200)

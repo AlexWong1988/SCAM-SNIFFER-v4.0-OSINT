@@ -104,6 +104,36 @@ def check_password(pw, username=""):
         raise UserError("That password is too easy to guess. Avoid common words and your username.")
 
 
+class Rows(list):
+    def fetchone(self):
+        return self[0] if self else None
+
+    fetchall = lambda self: self
+
+
+class SafeDB:
+    """One connection shared by all request threads. Every statement runs and is read completely under the vault's lock."""
+    def __init__(self, path, lock):
+        self.raw, self.lock = sqlite3.connect(path, check_same_thread=False, isolation_level=None), lock
+        self.raw.row_factory = sqlite3.Row
+
+    def execute(self, sql, args=()):
+        with self.lock:
+            return Rows(self.raw.execute(sql, args).fetchall())
+
+    def executescript(self, sql):
+        with self.lock:
+            self.raw.executescript(sql)
+
+    def backup(self, target):
+        with self.lock:
+            self.raw.backup(target)
+
+    def close(self):
+        with self.lock:
+            self.raw.close()
+
+
 class Vault:
     MAX_FAILS = 5
     LOCK_SECONDS = 300
@@ -115,8 +145,7 @@ class Vault:
         self.lock = threading.RLock()
         self.key = None
         self.cache = {}
-        self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
-        self.db.row_factory = sqlite3.Row
+        self.db = SafeDB(self.path, self.lock)
         self.db.executescript("""
             PRAGMA journal_mode=WAL;
             PRAGMA secure_delete=ON;
@@ -326,6 +355,11 @@ class Vault:
             raise UserError("Please sign in.", 401)
 
     def all(self, kind):
+        """A snapshot, so that callers can loop over it while another thread saves."""
+        with self.lock:
+            return dict(self._live(kind))
+
+    def _live(self, kind):
         with self.lock:
             self._need()
             if kind not in self.cache:
@@ -335,18 +369,19 @@ class Vault:
             return self.cache[kind]
 
     def get(self, kind, id_):
-        return self.all(kind).get(id_)
+        with self.lock:
+            return self._live(kind).get(id_)
 
     def put(self, kind, id_, doc):
         with self.lock:
-            cache = self.all(kind)
+            cache = self._live(kind)
             blob = seal(self._sub("docs"), json.dumps(doc, ensure_ascii=False).encode(), f"{kind}/{id_}".encode())
             self.db.execute("INSERT OR REPLACE INTO docs VALUES(?,?,?)", (kind, id_, blob))
             cache[id_] = json.loads(json.dumps(doc))
 
     def delete(self, kind, id_):
         with self.lock:
-            self.all(kind).pop(id_, None)
+            self._live(kind).pop(id_, None)
             self.db.execute("DELETE FROM docs WHERE kind=? AND id=?", (kind, id_))
 
     # ── evidence files (encrypted, never cached in memory) ──

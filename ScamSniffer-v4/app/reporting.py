@@ -1,6 +1,6 @@
 """Turns findings into text for the volunteer group, answers for the police form, and evidence packs.
 Nothing is sent automatically: a volunteer always reviews and submits."""
-import csv, datetime as dt, html, io, urllib.parse, zipfile
+import csv, datetime as dt, html, io, re, urllib.parse, zipfile
 
 import content, engine
 
@@ -58,7 +58,7 @@ def group_text(cs, who, org):
 
 def narrative(c):
     a = c["assessment"]
-    p = [f"On {sg(c['seen']) or 'the date above'}, I came across a suspected scam" + (f" ({engine.TYPES[c['type']]})" if c["type"] in engine.TYPES else "") + (f" on {c['channel']}" if c["channel"] else "") + " while observing publicly visible content."]
+    p = [f"On {sg(c['seen']) or 'the date above'}, I came across " + ("a suspected scam" if c.get("nature", "Scam content") in ("", "Scam content") else f"suspected {c['nature'].lower()}" if "information" not in c["nature"].lower() else "suspected criminal activity") + (f" ({engine.TYPES[c['type']]})" if c["type"] in engine.TYPES and c.get("nature", "Scam content") in ("", "Scam content") else "") + ({"": "", "Website": " on a website", "Other": " online"}.get(c["channel"], f" on {c['channel']}")) + " while observing publicly visible content."]
     if c["summary"]:
         p.append(c["summary"])
     loc = [x for x in (f"Web address: {c['link']}" if c["link"] else "", f"Account or page name: {c['account']}" if c["account"] else "") if x]
@@ -96,6 +96,63 @@ def form_fields(cs):
         {"label": "Numbers and accounts", "value": "\n".join(f"{k}: {', '.join(uniq(v))}" for k, v in ids.items() if k != "Website")},
         {"label": "Details", "value": det, "big": True, "hint": "Read it through and correct it. Report only what you saw"},
     ] if f["value"]]
+
+
+SITES = {"Facebook": ("facebook.com", "fb.com", "fb.me", "fb.watch"), "Instagram": ("instagram.com",), "Telegram": ("t.me", "telegram.me"), "Tiktok": ("tiktok.com",), "X": ("x.com", "twitter.com"), "Threads": ("threads.net", "threads.com")}
+ELSEWHERE = {"carousell.sg": "Carousell", "carousell.com": "Carousell", "youtube.com": "YouTube", "youtu.be": "YouTube", "linkedin.com": "LinkedIn", "reddit.com": "Reddit", "hardwarezone.com.sg": "HardwareZone", "play.google.com": "Google Play", "apps.apple.com": "App Store"}
+ORDER = ["Website", "SMS", "Phone Call", "WhatsApp", "Facebook", "Instagram", "Telegram", "Tiktok", "Email Address", "X", "Threads", "Others"]
+PHONES = "SMS, Phone Call or WhatsApp"
+
+
+def is_guardian_form(url):
+    return urllib.parse.urlsplit(content.FORM["url"]).path.strip("/") in url
+
+
+def guardian_form(c):
+    """Answers in the order and wording of the Cyber Guardian Plus Reporting Form: one form for each finding."""
+    got, ind = {}, c["assessment"].get("indicators") or {}
+
+    def add(where, v):
+        if v and v.lower().rstrip("/") not in [x.lower().rstrip("/") for x in got.setdefault(where, [])]:
+            got[where].append(v)
+
+    def link(url, host):
+        phone = re.search(r"(?:wa\.me/|[?&]phone=)\+?(\d{8,15})", url)
+        if phone and (engine.under(host, "wa.me") or engine.under(host, "whatsapp.com")):
+            return add("WhatsApp", "+" + phone.group(1))
+        where = next((k for k, ds in SITES.items() if any(engine.under(host, d) for d in ds)), None)
+        other = next((n for d, n in ELSEWHERE.items() if engine.under(host, d)), None)
+        add(where or ("Others" if other else "Website"), url if where or not other else f"{other}: {url}")
+    if c["link"]:
+        link(c["link"], (engine.find_urls(c["link"]) or [{"host": ""}])[0]["host"])
+    urls = [u for u in engine.find_urls(c["text"]) if not engine.is_official(u["host"]) or any(engine.under(u["host"], d) for d in [*ELSEWHERE, *(d for ds in SITES.values() for d in ds)])]
+    for u in urls:
+        link(u["url"], u["host"])
+    known = {u["host"] for u in urls + engine.find_urls(c["link"])}
+    for d in ind.get("domain", []):
+        if d not in known:
+            link(d, d)
+    for v in ind.get("telegram", []):
+        if not any(v.lstrip("@").lower() in x.lower() for x in got.get("Telegram", [])):
+            add("Telegram", v)
+    where = {"SMS": "SMS", "Phone call": "Phone Call", "WhatsApp": "WhatsApp"}.get(c["channel"], PHONES)
+    for v in ind.get("phone", []):
+        if v not in got.get("WhatsApp", []):
+            add(where, v)
+    for v in ind.get("email", []):
+        add("Email Address", v)
+    a = c["account"]
+    if a and not any(a.lstrip("@").lower() in x.lower() for v in got.values() for x in v):
+        on = {"TikTok": "Tiktok"}.get(c["channel"], c["channel"])
+        add(on if on in SITES else "Others", a if on in SITES else f"{c['channel'] or 'Platform'}: {a}")
+    nature = c.get("nature") or content.NATURES[0]
+    out = []
+    for k in ORDER[:1] + [PHONES] + ORDER[1:]:
+        if got.get(k):
+            cap = 3 if k in ("SMS", "Phone Call", "WhatsApp", PHONES) else 10
+            hint = "Choose Yes for the one it was used on" if k == PHONES else "Choose Yes, then enter one per row"
+            out.append({"label": k, "values": got[k][:cap], "hint": hint + (f". The form takes {cap}; the other {len(got[k]) - cap} are not listed here, so add them to the description" if len(got[k]) > cap else "")})
+    return {"nature": nature, "where": out, "why": narrative(c), "why_label": "Describe why this is scam, how and when you came across it." if nature == content.NATURES[0] else "Describe why this is malicious, how and when you came across it."}
 
 
 def platform_route(c):

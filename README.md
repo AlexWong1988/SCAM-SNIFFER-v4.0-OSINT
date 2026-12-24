@@ -1,19 +1,19 @@
 # Scam Sniffer
 
-A free toolkit for Cyber Guardian volunteers in Singapore to search for scams, record the evidence, and report to their group and the SPF form. Version 4.1 runs on Windows 10 and 11 (64-bit) with nothing to install.
+A free toolkit for Cyber Guardian volunteers in Singapore to search for scams, record the evidence, and report to their group and the SPF form. Version 4.2 runs on Windows 10 and 11 (64-bit) with nothing to install.
 
 ## Get started
 
 1. Choose **Code > Download ZIP** above, then extract the whole ZIP.
 2. Open the `ScamSniffer-v4` folder and double-click `Start Scam Sniffer.cmd`. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. The file is not commercially signed.
 3. Create the administrator account and write down the recovery code. It is shown only once.
-4. In **Settings > Where volunteers report**, enter your team's SPF form and group chat link.
+4. In **Settings > Where volunteers report**, add your group chat link. The Cyber Guardian Plus Reporting Form is already set.
 
 ## What it does
 
 - **Search:** log a patrol, open searches on social media and marketplaces, or scan automatically for fake Singapore bank and agency sites.
 - **Findings:** links, accounts, screenshots and page captures, stored encrypted with fingerprints.
-- **Report:** answers to copy into the SPF form, a message for your group, platform take-down steps and an evidence ZIP. The app never submits anything itself.
+- **Report:** answers to copy into the Cyber Guardian Plus Reporting Form, a message for your group, platform take-down steps and an evidence ZIP. The app never submits anything itself.
 - **Check an item:** paste text or a link, or drop in a screenshot, QR code, e-mail, PDF, Office or APK file to see the warning signs.
 - **Forensic tools:** websites, hosting, Telegram channels, phone numbers, crypto wallets, picture metadata, wording comparison and more.
 - **Scam registry:** your team's list of scam numbers, sites, bank accounts and wallets, compared with every check.

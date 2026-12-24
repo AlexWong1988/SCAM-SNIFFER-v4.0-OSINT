@@ -6,7 +6,7 @@ from pathlib import Path
 
 import engine
 
-UA = "ScamSniffer/4.1 (volunteer scam-checking tool)"
+UA = "ScamSniffer/4.2 (volunteer scam-checking tool)"
 BROWSER_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 POOL = cf.ThreadPoolExecutor(16, "net")
 
@@ -301,7 +301,7 @@ def virustotal(host, key):
 
 
 def safebrowsing(urls, key):
-    body = {"client": {"clientId": "scamsniffer", "clientVersion": "4.1"}, "threatInfo": {
+    body = {"client": {"clientId": "scamsniffer", "clientVersion": "4.2"}, "threatInfo": {
         "threatTypes": ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE", "POTENTIALLY_HARMFUL_APPLICATION"],
         "platformTypes": ["ANY_PLATFORM"], "threatEntryTypes": ["URL"], "threatEntries": [{"url": u} for u in urls]}}
     d = get_json("https://safebrowsing.googleapis.com/v4/threatMatches:find", data=json.dumps(body).encode(),
