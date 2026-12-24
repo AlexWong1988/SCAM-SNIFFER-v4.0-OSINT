@@ -56,7 +56,7 @@ PLATFORMS = [
     ["Facebook & Instagram ads", "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=SG&search_type=keyword_unordered&q={q}", "Ads running in Singapore now. No sign-in needed."],
     ["Facebook posts", "https://www.facebook.com/search/posts/?q={q}", ""], ["Facebook pages", "https://www.facebook.com/search/pages/?q={q}", "Good for fake brand and agency pages."], ["Facebook groups", "https://www.facebook.com/search/groups/?q={q}", ""],
     ["Facebook Marketplace", "https://www.facebook.com/marketplace/singapore/search?query={q}", ""], ["Instagram", "https://www.instagram.com/explore/search/keyword/?q={q}", ""],
-    ["TikTok", "https://www.tiktok.com/search?q={q}", ""], ["X", "https://x.com/search?f=live&q={q}", ""], ["YouTube", "https://www.youtube.com/results?search_query={q}", ""],
+    ["TikTok", "https://www.tiktok.com/search?q={q}", ""], ["X", "https://x.com/search?f=live&q={q}", ""], ["Threads", "https://www.threads.com/search?q={q}", ""], ["YouTube", "https://www.youtube.com/results?search_query={q}", ""],
     ["Telegram (public)", "https://www.google.com/search?q=site%3At.me+{q}", "Uses Google to find public channels."], ["Carousell", "https://www.carousell.sg/search/{q}", ""],
     ["Reddit", "https://www.reddit.com/search/?sort=new&q={q}", ""], ["HardwareZone", "https://www.google.com/search?q=site%3Aforums.hardwarezone.com.sg+{q}", ""], ["LinkedIn posts", "https://www.linkedin.com/search/results/content/?keywords={q}", ""],
     ["Google Ads Transparency", "https://adstransparency.google.com/?region=SG&query={q}", "Who paid for a Google ad."], ["Google", "https://www.google.com/search?q={q}", ""], ["Google, past week", "https://www.google.com/search?tbs=qdr:w&q={q}", ""],

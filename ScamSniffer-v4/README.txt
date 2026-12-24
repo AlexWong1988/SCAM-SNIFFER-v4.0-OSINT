@@ -1,4 +1,4 @@
-SCAM SNIFFER 4.1
+SCAM SNIFFER 4.2
 For Cyber Guardian volunteers in Singapore: search for scams, record the
 evidence, then report to your group and the SPF form.
 Runs on Windows 10 and 11 (64-bit).
@@ -23,8 +23,8 @@ A PATROL, STEP BY STEP
      or run the automatic scan for fake Singapore bank and agency sites.
   3. Record a finding. Paste screenshots with Ctrl+V. For a website, Capture
      saves the picture, source, certificate and time for you.
-  4. Report. Copy the prepared answers into the SPF form and submit it
-     yourself. Then copy the message to your group. Links in the group
+  4. Report. Copy the prepared answers into the Cyber Guardian Plus form,
+     one form for each finding, and submit it yourself with Singpass. Then copy the message to your group. Links in the group
      message are made unclickable.
   5. End patrol, and copy the patrol report for your team lead.
 
@@ -32,8 +32,9 @@ A PATROL, STEP BY STEP
 
 
 FIRST SET-UP FOR THE TEAM (administrator)
-  Settings > Where volunteers report. Enter the SPF form your team was given
-  and your group chat link. Until then the public i-Witness page is used.
+  Settings > Where volunteers report. Enter your group chat link. The Cyber
+  Guardian Plus Reporting Form is already set. Change it if SPF gives you
+  another form.
   The app never submits a form or posts a message by itself.
 
 
@@ -84,12 +85,12 @@ GOOD TO KNOW
   - Ask fluent speakers to review the Chinese, Malay and Tamil replies.
 
 
-UPGRADING FROM 4.0
-  Exit the old program. Extract 4.1 to a new folder, then copy the "data"
+UPGRADING FROM 4.0 OR 4.1
+  Exit the old program. Extract 4.2 to a new folder, then copy the "data"
   folder from the old ScamSniffer-v4 folder into the new one. Sign in as
-  usual. A backup is made first, in data\backups. Victim details from old
+  usual. A backup is made first, in data\backups. Victim details from 4.0
   cases stay visible on screen, but are left out of reports and shared files.
-  Notes from old cases are left out of reports, but are in shared files.
+  Notes from 4.0 cases are left out of reports, but are in shared files.
 
 
 PROBLEMS

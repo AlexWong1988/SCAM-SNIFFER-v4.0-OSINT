@@ -7,13 +7,13 @@ sys.path.insert(0, str(HERE))
 import content, engine, forensics, net, osint, reporting, tools
 from vault import ROLES, CryptoError, UserError, Vault, now, open_bundle, seal_bundle
 
-VERSION = "4.1"
+VERSION = "4.2"
 DATA = Path(os.environ.get("SCAMSNIFFER_DATA") or HERE.parent / "data")
 RANK = {"viewer": 0, "volunteer": 1, "lead": 2, "admin": 3}
 STATUSES = ["new", "ready", "reported", "removed", "dismissed"]
 OLD_STATUS = {"reviewing": "new", "advised": "dismissed", "closed": "removed"}  # from 4.0
 KINDS = {"phone", "domain", "email", "bank", "wallet", "telegram", "uen", "ip"}
-CHANNELS = ["", "Website", "Facebook", "Instagram", "Telegram", "WhatsApp", "TikTok", "X", "YouTube", "Carousell", "Other marketplace", "Online advertisement", "Forum / Reddit", "LinkedIn / job site", "App store", "SMS", "Phone call", "E-mail", "Game / chat app", "Other"]
+CHANNELS = ["", "Website", "Facebook", "Instagram", "Telegram", "WhatsApp", "TikTok", "X", "YouTube", "Carousell", "Other marketplace", "Online advertisement", "Forum / Reddit", "LinkedIn / job site", "Threads", "App store", "SMS", "Phone call", "E-mail", "Game / chat app", "Other"]
 SESSIONS, ROUTES = {}, {}
 VAULT = SCAN = FEEDS = None
 LAST = {"tick": 0}
@@ -38,6 +38,8 @@ def S(v, n=200):
 def settings():
     d = {"org": "Cyber Guardian volunteers", "idle": 20, "form_name": content.FORM["name"], "form_url": content.FORM["url"], "group_name": "Volunteer group", "group_url": "", "keys": {}, "monitor": 0, "keywords": osint.KEYWORDS["Scam reports"][:5], "sources": osint.DEFAULT_SOURCES, "last_monitor": ""}
     d.update(VAULT.get("settings", "main") or {})
+    if re.search(r"i-?witness", d["form_url"], re.I):  # the default before 4.2
+        d["form_name"], d["form_url"] = content.FORM["name"], content.FORM["url"]
     return d
 
 
@@ -326,6 +328,9 @@ def case_fields(c, b):
         st = OLD_STATUS.get(b["status"], b["status"])
         need(st in STATUSES, "Unknown status.", 400)
         c["status"] = st
+    if "nature" in b:
+        need(b["nature"] in ["", *content.NATURES], "Unknown kind of report.", 400)
+        c["nature"] = b["nature"]
     if c.get("seen"):
         need(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d", c["seen"]), "Pick a valid date and time seen.", 400)
     if "type" in b:
@@ -411,7 +416,7 @@ def r_case_update(u, b):
             t = VAULT.user(S(b["owner"], 40))
             need(t["active"] and t["role"] != "viewer", "That person cannot own cases.", 400)
             c["owner"] = t["id"]
-        ch = [k for k in ("title", "status", "type", "channel", "link", "account", "seen", "summary", "followup", "owner", "text") if c.get(k) != old.get(k)]
+        ch = [k for k in ("title", "status", "type", "channel", "link", "account", "seen", "summary", "followup", "owner", "text", "nature") if c.get(k) != old.get(k)]
         if ch:
             what = ", ".join(f"status → {c['status']}" if k == "status" else f"assigned to {names().get(c['owner'])}" if k == "owner" else f"{k.replace('_', ' ')} updated" for k in ch)
             c["history"].append({"at": now(), "by": u["display"], "text": what})
@@ -502,7 +507,7 @@ def r_capture(u, b):
         c = case_for(u, id_)
         stamp = cap["record"]["captured_singapore"].replace(":", "").replace("-", "").replace(" ", "-")
         for name, data in cap["files"]:
-            attach(u, c, f"{stamp}-{name}", data, source="Captured from " + cap["record"]["final_url"][:180])
+            attach(u, c, f"{stamp}-{name}", data, source="Captured from " + cap["record"]["final_url"][:1500])
         VAULT.put("case", c["id"], c)
         VAULT.log(u["username"], "capture", f"{c['ref']} {urls[0]['host']}")
     return {"id": id_, "errors": cap["errors"], "record": cap["record"]}
@@ -543,8 +548,8 @@ def r_report_build(u, b):
     cs = [case_for(u, i) for i in ids]
     s = settings()
     return {"group": reporting.group_text(cs, u["display"] if b.get("name", True) else "", s["org"]), "form": reporting.form_fields(cs), "group_name": s["group_name"], "group_url": s["group_url"], "form_name": s["form_name"], "form_url": s["form_url"],
-            "items": [{"id": c["id"], "ref": c["ref"], "title": c["title"], "missing": reporting.missing(c), "link": c["link"], "files": [{k: e.get(k) for k in ("name", "size", "file")} for e in c["evidence"] if e.get("file")], "reports": c.get("reports", []),
-                       "platform": reporting.platform_route(c)} for c in cs], "is_iwitness": "eservices4.police.gov.sg/iwitness" in s["form_url"] or "i-witness" in s["form_url"].lower()}
+            "items": [{"id": c["id"], "ref": c["ref"], "title": c["title"], "missing": reporting.missing(c), "link": c["link"], "answers": reporting.guardian_form(c), "files": [{k: e.get(k) for k in ("name", "size", "file", "source", "at")} for e in c["evidence"] if e.get("file")], "reports": c.get("reports", []),
+                       "platform": reporting.platform_route(c)} for c in cs], "guardian": reporting.is_guardian_form(s["form_url"]), "natures": content.NATURES}
 
 
 @route("report/sent", "volunteer")
@@ -636,7 +641,7 @@ def r_bundle_import(u, b):
                      "created_by": S(x["created_by"], 40), "owner": S(x["owner"], 40), "title": "", "status": "new", "type": "", "channel": "", "link": "", "account": "", "seen": "", "summary": "", "text": "", "followup": "",
                      "reports": [{"at": S(i["at"], 19), "by": S(i["by"]), "to": i["to"], "ref": S(i["ref"], 100)} for i in x.get("reports", []) if i["to"] in reporting.TO],
                      "notes": [{"at": S(i["at"], 19), "by": S(i["by"]), "text": S(i["text"], 5000), **({"old": True} if i.get("old") or "reports" not in x else {})} for i in x["notes"]], "history": [{"at": S(i["at"], 19), "by": S(i["by"]), "text": S(i["text"], 500)} for i in x["history"]],
-                     "evidence": [{"at": S(i["at"], 19), "by": S(i["by"]), "name": S(i["name"]), "size": int(i["size"]), "sha256": S(i["sha256"], 64), "source": S(i.get("source"), 200), "dhash": S(i.get("dhash"), 16), "file": i["file"] if re.fullmatch(r"[0-9a-f]{20}", str(i.get("file"))) else ""} for i in x["evidence"]]}
+                     "evidence": [{"at": S(i["at"], 19), "by": S(i["by"]), "name": S(i["name"]), "size": int(i["size"]), "sha256": S(i["sha256"], 64), "source": S(i.get("source"), 2000), "dhash": S(i.get("dhash"), 16), "file": i["file"] if re.fullmatch(r"[0-9a-f]{20}", str(i.get("file"))) else ""} for i in x["evidence"]]}
                 case_fields(c, x)
                 a = x.get("assessment") or {}
                 c["assessment"] = {"score": max(0, min(100, int(a.get("score") or 0))), "level": a.get("level") if a.get("level") in ("high", "medium", "low", "none") else "none", "label": S(a.get("label"), 60), "at": S(a.get("at"), 19),
