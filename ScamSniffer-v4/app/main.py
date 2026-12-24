@@ -1,18 +1,19 @@
 """Scam Sniffer v4: local web server and API. Listens on this PC only (127.0.0.1)."""
-import base64, csv, datetime as dt, hashlib, html, http.server, io, json, os, re, secrets, sys, threading, time, traceback, urllib.parse, urllib.request, webbrowser
+import base64, csv, datetime as dt, hashlib, html, http.server, io, json, os, re, secrets, shutil, sys, threading, time, traceback, urllib.parse, urllib.request, webbrowser
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import content, engine, net, osint, tools
+import content, engine, forensics, net, osint, reporting, tools
 from vault import ROLES, CryptoError, UserError, Vault, now, open_bundle, seal_bundle
 
-VERSION = "4.0"
+VERSION = "4.1"
 DATA = Path(os.environ.get("SCAMSNIFFER_DATA") or HERE.parent / "data")
 RANK = {"viewer": 0, "volunteer": 1, "lead": 2, "admin": 3}
-STATUSES = ["new", "reviewing", "advised", "reported", "closed"]
+STATUSES = ["new", "ready", "reported", "removed", "dismissed"]
+OLD_STATUS = {"reviewing": "new", "advised": "dismissed", "closed": "removed"}  # from 4.0
 KINDS = {"phone", "domain", "email", "bank", "wallet", "telegram", "uen", "ip"}
-CHANNELS = ["", "WhatsApp", "SMS", "Phone call", "Telegram", "E-mail", "Facebook / Instagram", "Carousell / marketplace", "Website", "In person", "Other"]
+CHANNELS = ["", "Website", "Facebook", "Instagram", "Telegram", "WhatsApp", "TikTok", "X", "YouTube", "Carousell", "Other marketplace", "Online advertisement", "Forum / Reddit", "LinkedIn / job site", "App store", "SMS", "Phone call", "E-mail", "Game / chat app", "Other"]
 SESSIONS, ROUTES = {}, {}
 VAULT = SCAN = FEEDS = None
 LAST = {"tick": 0}
@@ -35,7 +36,7 @@ def S(v, n=200):
 
 
 def settings():
-    d = {"org": "Cyber Guardian volunteers", "idle": 20, "keys": {}, "monitor": 0, "keywords": osint.KEYWORDS["Scam reports"][:5], "sources": osint.DEFAULT_SOURCES, "last_monitor": ""}
+    d = {"org": "Cyber Guardian volunteers", "idle": 20, "form_name": content.FORM["name"], "form_url": content.FORM["url"], "group_name": "Volunteer group", "group_url": "", "keys": {}, "monitor": 0, "keywords": osint.KEYWORDS["Scam reports"][:5], "sources": osint.DEFAULT_SOURCES, "last_monitor": ""}
     d.update(VAULT.get("settings", "main") or {})
     return d
 
@@ -232,6 +233,49 @@ def r_tool(u, b):
     raise UserError("Unknown tool.")
 
 
+@route("forensic", "viewer")
+def r_forensic(u, b):
+    k, v = b.get("tool"), S(b.get("value"), 60_000)
+    need(v, "Enter something to check first.", 400)
+    try:
+        if k == "ip":
+            urls = [] if re.fullmatch(r"[0-9a-fA-F.:]+", v) else engine.find_urls(engine.normalise(v))
+            ip = next(iter(net.public_ips(urls[0]["host"])), None) if urls else v
+            need(ip, "That site does not resolve to an address right now.", 400)
+            return forensics.ip_info(ip)
+        if k == "archive":
+            return {"snapshot": forensics.wayback(v), "url": v}
+        if k == "telegram":
+            r = forensics.telegram(v)
+            a = analyse("\n".join([r["title"], r["about"], *[p["text"] for p in r["posts"]]])[:50_000])
+            VAULT.log(u["username"], "lookup", "telegram " + r["name"])
+            return {**r, "result": a, "registry": lookup("telegram", r["name"].lower())}
+        if k == "page":
+            urls = engine.find_urls(engine.normalise(v))
+            need(urls, "Enter a full web address.", 400)
+            p = net.visit(urls[0]["url"], keep=True)
+            body = p.pop("_body", None)
+            need(body is not None, "The page could not be read: " + str(p["chain"][-1].get("note") or "no content"), 400)
+            VAULT.log(u["username"], "lookup", urls[0]["host"])
+            return {"final": p["final"], "chain": p["chain"], "title": (p.get("page") or {}).get("title"), "headers": [h for h in p.pop("_headers") if h[0].lower() in ("server", "x-powered-by", "last-modified", "date", "content-type", "set-cookie")], **forensics.page_intel(p["final"], body)}
+        if k == "decode":
+            return forensics.decode(v)
+        if k == "compare":
+            return {"score": forensics.similarity(v, S(b.get("other"), 60_000))}
+        if k == "similar":
+            need(RANK[u["role"]] >= 1)
+            rows = [(forensics.similarity(v, c["text"]), c) for c in visible_cases(u)]
+            return {"rows": [{"id": c["id"], "ref": c["ref"], "title": c["title"], "score": s} for s, c in sorted(rows, key=lambda x: -x[0])[:15] if s >= 30]}
+        if k == "verify":
+            need(RANK[u["role"]] >= 1)
+            hits = [{"id": c["id"], "ref": c["ref"], "name": e["name"], "at": e["at"], "by": e["by"], "how": "exact" if e["sha256"] == v else "looks alike"} for c in visible_cases(u) for e in c["evidence"]
+                    if e["sha256"] == v or (e.get("dhash") and b.get("dhash") and forensics.hamming(e["dhash"], b["dhash"]) <= 6)]
+            return {"rows": hits[:20]}
+    except (ValueError, net.NetError) as e:
+        raise UserError(str(e)[:300] or "That could not be read.")
+    raise UserError("Unknown tool.")
+
+
 # ── Cases ─────────────────────────────────────────────────────────────────────
 def can_see(u, c):
     return RANK[u["role"]] >= 2 or (RANK[u["role"]] == 1 and u["id"] in (c["created_by"], c["owner"]))
@@ -239,6 +283,26 @@ def can_see(u, c):
 
 def visible_cases(u):
     return [c for c in VAULT.all("case").values() if can_see(u, c)]
+
+
+def upgrade_cases():
+    """Bring cases saved by 4.0 to the 4.1 shape. Victim details move to "private": shown on screen, never reported or shared."""
+    old = [c for c in VAULT.all("case").values() if "reports" not in c]
+    if not old:
+        return
+    VAULT.backup("before-4.1")
+    with VAULT.bulk():
+        for c in json.loads(json.dumps(old)):
+            c["private"] = {k: v for k, v in ((k, c.pop(k, "")) for k in ("person", "contact", "loss", "report_no")) if v}
+            if c.get("channel") and c["channel"] not in CHANNELS:
+                c["private"]["channel"], c["channel"] = c["channel"], "Other"
+            c["status"] = OLD_STATUS.get(c["status"], c["status"])
+            c["notes"] = [{**n, "old": True} for n in c["notes"]]
+            c["evidence"] = [{"file": "", "source": "", "dhash": "", **e} for e in c["evidence"]]
+            c = {"link": "", "account": "", "seen": "", "summary": "", **c, "reports": []}
+            c["history"].append({"at": now(), "by": "Scam Sniffer", "text": "Upgraded from version 4.0"})
+            VAULT.put("case", c["id"], c)
+    VAULT.log("system", "upgrade", f"{len(old)} cases from version 4.0")
 
 
 def case_for(u, id_):
@@ -253,23 +317,19 @@ def slim(a):
 
 
 def case_fields(c, b):
-    for k, n in (("title", 160), ("person", 120), ("contact", 120), ("text", 60_000), ("report_no", 80), ("followup", 10)):
+    for k, n in (("title", 160), ("link", 2000), ("account", 200), ("seen", 16), ("summary", 5000), ("text", 60_000), ("followup", 10)):
         if k in b:
             c[k] = S(b[k], n)
     if "channel" in b:
-        need(b["channel"] in CHANNELS, "Unknown channel.", 400)
-        c["channel"] = b["channel"]
+        c["channel"] = b["channel"] if b["channel"] in CHANNELS else "Other"
     if "status" in b:
-        need(b["status"] in STATUSES, "Unknown status.", 400)
-        c["status"] = b["status"]
+        st = OLD_STATUS.get(b["status"], b["status"])
+        need(st in STATUSES, "Unknown status.", 400)
+        c["status"] = st
+    if c.get("seen"):
+        need(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d", c["seen"]), "Pick a valid date and time seen.", 400)
     if "type" in b:
         c["type"] = b["type"] if b["type"] in engine.TYPES else ""
-    if "loss" in b:
-        try:
-            c["loss"] = round(max(0.0, min(1e9, float(str(b["loss"] or 0).replace(",", "").replace("$", "")))), 2)
-        except ValueError:
-            raise UserError("Enter the loss as a number, for example 1200.")
-        need(c["loss"] == c["loss"], "Enter the loss as a number.", 400)
     if c.get("followup"):
         need(re.fullmatch(r"\d{4}-\d\d-\d\d", c["followup"]), "Pick a valid follow-up date.", 400)
 
@@ -277,9 +337,9 @@ def case_fields(c, b):
 @route("cases", "volunteer")
 def r_cases(u, b):
     n = names()
-    keep = ("id", "ref", "title", "status", "type", "channel", "loss", "created", "updated", "owner", "followup")
+    keep = ("id", "ref", "title", "status", "type", "channel", "link", "account", "created", "updated", "owner", "followup")
     q = S(b.get("q")).lower()
-    rows = [{**{k: c.get(k) for k in keep}, "owner_name": n.get(c["owner"], "former member"), "score": c["assessment"].get("score", 0), "level": c["assessment"].get("level", "none")}
+    rows = [{**{k: c.get(k) for k in keep}, "owner_name": n.get(c["owner"], "former member"), "score": c["assessment"].get("score", 0), "level": c["assessment"].get("level", "none"), "missing": reporting.missing(c), "sent": sorted({r["to"] for r in c.get("reports", [])}), "files": len(c["evidence"])}
             for c in visible_cases(u) if not q or q in json.dumps(c, ensure_ascii=False).lower()]
     return {"cases": sorted(rows, key=lambda c: c["updated"], reverse=True)}
 
@@ -290,15 +350,20 @@ def r_case_create(u, b):
         year = dt.date.today().year
         last = max([int(c["ref"].rsplit("-", 1)[1]) for c in VAULT.all("case").values() if c["ref"].startswith(f"SS-{year}-")] or [0])
         c = {"id": secrets.token_hex(8), "ref": f"SS-{year}-{last + 1:04d}", "created": now(), "updated": now(), "created_by": u["id"], "owner": u["id"], "title": "", "status": "new",
-             "type": "", "channel": "", "person": "", "contact": "", "loss": 0, "text": "", "report_no": "", "followup": "", "assessment": slim(b.get("assessment")),
-             "notes": [], "evidence": [], "history": [{"at": now(), "by": u["display"], "text": "Case opened"}]}
+             "type": "", "channel": "", "link": "", "account": "", "seen": now()[:16], "summary": "", "text": "", "followup": "", "assessment": slim(b.get("assessment")),
+             "notes": [], "evidence": [], "reports": [], "history": [{"at": now(), "by": u["display"], "text": "Finding recorded"}]}
         case_fields(c, b)
         # The assessment is recomputed here when possible, so a saved case never relies on the browser alone.
-        if c["text"]:
-            fresh = analyse(c["text"], [f for f in (b.get("assessment") or {}).get("findings", []) if isinstance(f, dict) and f.get("source") in ("online", "file", "email") and isinstance(f.get("weight"), (int, float)) and 0 <= f["weight"] <= 1 and isinstance(f.get("types"), list)][:40])
+        probe = "\n".join(x for x in (c["text"], c["link"] if c["link"] not in c["text"] else "", f"Telegram {c['account']}" if c["account"].startswith("@") else "") if x)
+        if probe:
+            fresh = analyse(probe, [f for f in (b.get("assessment") or {}).get("findings", []) if isinstance(f, dict) and f.get("source") in ("online", "file", "email") and isinstance(f.get("weight"), (int, float)) and 0 <= f["weight"] <= 1 and isinstance(f.get("types"), list)][:40])
             c["assessment"] = slim(fresh)
         c["type"] = c["type"] or next((t["key"] for t in c["assessment"].get("types") or []), "")
-        c["title"] = c["title"] or (engine.TYPES.get(c["type"]) or "Check") + (f" via {c['channel']}" if c["channel"] else "")
+        if not c["link"]:
+            c["link"] = next((l["url"] for l in fresh["links"] if not l["official"]), "") if probe else ""
+        if not c["account"]:
+            c["account"] = next(iter((c["assessment"].get("indicators") or {}).get("telegram", [])), "")
+        c["title"] = c["title"] or (engine.TYPES.get(c["type"]) or "Suspicious content") + (f": {(urllib.parse.urlsplit(c['link']).hostname or c['link'])[:80]}" if c["channel"] == "Website" and c["link"] else f" on {c['channel']}" if c["channel"] else "")
         VAULT.put("case", c["id"], c)
         n = 0
         if b.get("register"):
@@ -309,7 +374,11 @@ def r_case_create(u, b):
                         n += 1
                     except UserError:
                         pass
-        VAULT.log(u["username"], "case.create", c["ref"])
+        p = active_patrol(u)
+        if p:
+            p["findings"].append(c["id"])
+            VAULT.put("patrol", p["id"], p)
+        VAULT.log(u["username"], "finding.create", c["ref"])
     return {"id": c["id"], "ref": c["ref"], "registered": n}
 
 
@@ -319,7 +388,16 @@ def r_case_get(u, b):
     n = names()
     ind = c["assessment"].get("indicators") or {}
     rel = [{"id": o["id"], "ref": o["ref"], "title": o["title"]} for o in visible_cases(u) if o["id"] != c["id"] and any(set(v) & set((o["assessment"].get("indicators") or {}).get(k, [])) for k, v in ind.items())]
-    return {"case": c, "owner_name": n.get(c["owner"], "former member"), "related": rel[:10], "people": [{"id": x["id"], "name": x["display"]} for x in VAULT.users() if x["active"] and x["role"] != "viewer"]}
+    known = {r["id"] for r in rel}
+    for o in visible_cases(u):
+        if o["id"] == c["id"] or o["id"] in known:
+            continue
+        s = forensics.similarity(c["text"], o["text"])
+        if any(forensics.hamming(x.get("dhash"), y.get("dhash")) <= 6 for x in c["evidence"] for y in o["evidence"] if x.get("dhash") and y.get("dhash")):
+            rel.append({"id": o["id"], "ref": o["ref"], "title": o["title"], "why": "similar picture"})
+        elif s >= 60:
+            rel.append({"id": o["id"], "ref": o["ref"], "title": o["title"], "why": f"{s}% same wording"})
+    return {"case": c, "missing": reporting.missing(c), "owner_name": n.get(c["owner"], "former member"), "related": rel[:10], "people": [{"id": x["id"], "name": x["display"]} for x in VAULT.users() if x["active"] and x["role"] != "viewer"]}
 
 
 @route("case/update", "volunteer")
@@ -333,7 +411,7 @@ def r_case_update(u, b):
             t = VAULT.user(S(b["owner"], 40))
             need(t["active"] and t["role"] != "viewer", "That person cannot own cases.", 400)
             c["owner"] = t["id"]
-        ch = [k for k in ("title", "status", "type", "channel", "person", "contact", "loss", "report_no", "followup", "owner", "text") if c.get(k) != old.get(k)]
+        ch = [k for k in ("title", "status", "type", "channel", "link", "account", "seen", "summary", "followup", "owner", "text") if c.get(k) != old.get(k)]
         if ch:
             what = ", ".join(f"status → {c['status']}" if k == "status" else f"assigned to {names().get(c['owner'])}" if k == "owner" else f"{k.replace('_', ' ')} updated" for k in ch)
             c["history"].append({"at": now(), "by": u["display"], "text": what})
@@ -347,55 +425,172 @@ def r_case_update(u, b):
 def r_case_note(u, b):
     with VAULT.lock:
         c = case_for(u, b.get("id"))
-        ev = b.get("evidence")
-        if isinstance(ev, dict):
-            need(re.fullmatch(r"[0-9a-f]{64}", str(ev.get("sha256"))), "Bad fingerprint.", 400)
-            c["evidence"].append({"at": now(), "by": u["display"], "name": S(ev.get("name")), "size": int(ev.get("size") or 0), "sha256": ev["sha256"]})
-            c["history"].append({"at": now(), "by": u["display"], "text": f"Evidence fingerprint recorded: {S(ev.get('name'))}"})
-        else:
-            t = S(b.get("text"), 5000)
-            need(t, "Write a note first.", 400)
-            c["notes"].append({"at": now(), "by": u["display"], "text": t})
+        t = S(b.get("text"), 5000)
+        need(t, "Write a note first.", 400)
+        c["notes"].append({"at": now(), "by": u["display"], "text": t})
         c["updated"] = now()
         VAULT.put("case", c["id"], c)
     return {"ok": True}
 
 
-@route("case/delete", "admin")
-def r_case_delete(u, b):
+# ── Evidence files ────────────────────────────────────────────────────────────
+def attach(u, c, name, data, dhash="", source=""):
+    """Encrypt a file into the finding. Its fingerprint proves later that it was not changed."""
+    need(data, "The file is empty.", 400)
+    need(len(data) <= 25_000_000, "Files up to 25 MB can be stored. Trim the recording, or keep it elsewhere.", 400)
+    need(len(c["evidence"]) < 40, "A finding can hold up to 40 files.", 400)
+    digest = hashlib.sha256(data).hexdigest()
+    same = next((e for e in c["evidence"] if e["sha256"] == digest and e.get("file")), None)
+    if same:
+        return same
+    e = {"at": now(), "by": u["display"], "name": re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", S(name, 120)) or "file", "size": len(data), "sha256": digest, "file": secrets.token_hex(10), "source": source,
+         "dhash": dhash if re.fullmatch(r"[0-9a-f]{16}", str(dhash)) else ""}
+    VAULT.put_file(e["file"], data)
+    c["evidence"].append(e)
+    c["history"].append({"at": now(), "by": u["display"], "text": f"Evidence added: {e['name']} ({digest[:12]}…)"})
+    c["updated"] = now()
+    return e
+
+
+@route("evidence/add", "volunteer")
+def r_evidence_add(u, b):
+    with VAULT.lock:
+        c = case_for(u, b.get("id"))
+        e = attach(u, c, b.get("name"), b["_raw"], b.get("dhash", ""), S(b.get("source"), 200))
+        VAULT.put("case", c["id"], c)
+    return {"file": e["file"]}
+
+
+@route("evidence/get", "volunteer")
+def r_evidence_get(u, b):
     c = case_for(u, b.get("id"))
-    VAULT.delete("case", c["id"])
-    VAULT.log(u["username"], "case.delete", c["ref"])
+    e = next((e for e in c["evidence"] if e.get("file") and e["file"] == b.get("file")), None)
+    data = VAULT.get_file(e["file"]) if e else None
+    need(data is not None, "That file is not stored in this copy.", 404)
+    return {"name": e["name"], "b64": base64.b64encode(data).decode(), "intact": hashlib.sha256(data).hexdigest() == e["sha256"]}
+
+
+@route("evidence/delete", "volunteer")
+def r_evidence_delete(u, b):
+    with VAULT.lock:
+        c = case_for(u, b.get("id"))
+        e = next((e for e in c["evidence"] if e.get("file") and e["file"] == b.get("file")), None)
+        need(e, "File not found.", 404)
+        c["evidence"].remove(e)
+        c["history"].append({"at": now(), "by": u["display"], "text": f"Evidence removed: {e['name']} ({e['sha256'][:12]}…)"})
+        VAULT.put("case", c["id"], c)
+        VAULT.drop_file(e["file"])
+        VAULT.log(u["username"], "evidence.delete", f"{c['ref']} {e['name']}")
     return {"ok": True}
 
 
-@route("case/report", "volunteer")
-def r_case_report(u, b):
+@route("capture", "volunteer")
+def r_capture(u, b):
+    urls = engine.find_urls(engine.normalise(S(b.get("url"), 2000)))
+    need(urls, "Enter a full web address.", 400)
+    if b.get("id"):
+        case_for(u, b["id"])
+    try:
+        cap = forensics.capture(urls[0]["url"], DATA / "tmp")
+    except net.NetError as e:
+        raise UserError(f"The page could not be captured: {e}")
+    id_ = b.get("id")
+    if not id_:
+        text = "\n".join(x for x in (urls[0]["url"], (cap["page"] or {}).get("title"), (cap["page"] or {}).get("text")) if x)
+        id_ = r_case_create(u, {"text": text, "channel": "Website", "link": urls[0]["url"], "assessment": {"findings": [{**f, "source": "online"} for f in cap["findings"]]}})["id"]
+    with VAULT.lock:
+        c = case_for(u, id_)
+        stamp = cap["record"]["captured_singapore"].replace(":", "").replace("-", "").replace(" ", "-")
+        for name, data in cap["files"]:
+            attach(u, c, f"{stamp}-{name}", data, source="Captured from " + cap["record"]["final_url"][:180])
+        VAULT.put("case", c["id"], c)
+        VAULT.log(u["username"], "capture", f"{c['ref']} {urls[0]['host']}")
+    return {"id": id_, "errors": cap["errors"], "record": cap["record"]}
+
+
+# ── Patrols: a record of what was searched, where and when ────────────────────
+def active_patrol(u):
+    return next((json.loads(json.dumps(p)) for p in VAULT.all("patrol").values() if p["by"] == u["id"] and not p["end"]), None)
+
+
+@route("patrol", "volunteer")
+def r_patrol(u, b):
+    with VAULT.lock:
+        p, do = active_patrol(u), b.get("do")
+        if do == "start" and not p:
+            p = {"id": secrets.token_hex(8), "by": u["id"], "start": now(), "end": "", "searches": [], "findings": []}
+        elif do == "search" and p:
+            need(len(p["searches"]) < 1000, "This patrol is very long. End it and start another.", 400)
+            p["searches"].append({"at": now(), "where": S(b.get("where"), 60), "q": S(b.get("q"), 200)})
+        elif do == "stop" and p:
+            p["end"] = now()
+            p["note"] = S(b.get("note"), 1000)
+        if do in ("start", "stop") and p:
+            VAULT.log(u["username"], "patrol." + do, "")
+        if do and p:
+            VAULT.put("patrol", p["id"], p)
+    n = names()
+    seen = [x for x in VAULT.all("patrol").values() if x["end"] and (x["by"] == u["id"] or RANK[u["role"]] >= 2)]
+    row = lambda x: {**x, "name": n.get(x["by"], "former member"), "refs": [c["ref"] for i in x["findings"] if (c := VAULT.get("case", i))], "text": reporting.patrol_text(x, n.get(x["by"], ""), [c for i in x["findings"] if (c := VAULT.get("case", i))])}
+    return {"active": row(p) if p and not p["end"] else None, "ended": row(p) if p and p["end"] else None, "past": [row(x) for x in sorted(seen, key=lambda x: x["start"], reverse=True)[:60]]}
+
+
+# ── Reports to the volunteer group and the police form ────────────────────────
+@route("report/build", "volunteer")
+def r_report_build(u, b):
+    ids = list(dict.fromkeys(b.get("ids") or []))[:30]
+    need(ids, "Choose at least one finding.", 400)
+    cs = [case_for(u, i) for i in ids]
+    s = settings()
+    return {"group": reporting.group_text(cs, u["display"] if b.get("name", True) else "", s["org"]), "form": reporting.form_fields(cs), "group_name": s["group_name"], "group_url": s["group_url"], "form_name": s["form_name"], "form_url": s["form_url"],
+            "items": [{"id": c["id"], "ref": c["ref"], "title": c["title"], "missing": reporting.missing(c), "link": c["link"], "files": [{k: e.get(k) for k in ("name", "size", "file")} for e in c["evidence"] if e.get("file")], "reports": c.get("reports", []),
+                       "platform": reporting.platform_route(c)} for c in cs], "is_iwitness": "eservices4.police.gov.sg/iwitness" in s["form_url"] or "i-witness" in s["form_url"].lower()}
+
+
+@route("report/sent", "volunteer")
+def r_report_sent(u, b):
+    to = b.get("to")
+    need(to in ("group", "spf", "platform"), "Unknown destination.", 400)
+    ref = S(b.get("ref"), 100)
+    with VAULT.lock:
+        cs = [case_for(u, i) for i in list(dict.fromkeys(b.get("ids") or []))[:30]]
+        for c in cs:
+            c.setdefault("reports", []).append({"at": now(), "by": u["display"], "to": to, "ref": ref})
+            c["history"].append({"at": now(), "by": u["display"], "text": f"Marked as reported to {reporting.TO[to]}" + (f", reference {ref}" if ref else "")})
+            if to == "spf" and c["status"] in ("new", "ready"):
+                c["status"] = "reported"
+            c["updated"] = now()
+            VAULT.put("case", c["id"], c)
+        VAULT.log(u["username"], "report." + to, ", ".join(c["ref"] for c in cs) + (f" ref {ref}" if ref else ""))
+    return {"ok": True}
+
+
+@route("report/pack", "volunteer")
+def r_report_pack(u, b):
+    cs = [case_for(u, i) for i in list(dict.fromkeys(b.get("ids") or []))[:30]]
+    need(cs, "Choose at least one finding.", 400)
+    raw = reporting.pack(cs, u["display"], settings()["org"], VAULT.get_file)
+    VAULT.log(u["username"], "report.pack", ", ".join(c["ref"] for c in cs))
+    return {"name": (cs[0]["ref"] if len(cs) == 1 else f"findings-{dt.date.today()}") + ".zip", "b64": base64.b64encode(raw).decode()}
+
+
+@route("report/summary", "volunteer")
+def r_report_summary(u, b):
+    days = max(1, min(366, int(b.get("days") or 7)))
+    since = (dt.datetime.now() - dt.timedelta(days=days)).isoformat(timespec="seconds")
+    ps = [p for p in VAULT.all("patrol").values() if p["start"] >= since and (p["by"] == u["id"] or RANK[u["role"]] >= 2)]
+    return {"text": reporting.summary_text([c for c in visible_cases(u) if c["created"] >= since], [c for c in visible_cases(u) if any(r["to"] == "spf" and r["at"] >= since for r in c.get("reports", []))], ps, days, settings()["org"], u["display"] if RANK[u["role"]] < 2 else "")}
+
+
+@route("case/delete", "admin")
+def r_case_delete(u, b):
     c = case_for(u, b.get("id"))
-    e = lambda v: html.escape(str(v or "—"))
-    hide = bool(b.get("redact"))
-    show = (lambda t: engine.redact(t)[0]) if hide else (lambda t: t)
-    a = c["assessment"]
-    li = "".join(f"<li><b>{e(f['title'])}</b><br>{e(f['why'])}" + (f"<br><span class=q>{e(show(engine.defang(f.get('evidence') or '')))}</span>" if f.get("evidence") else "") + "</li>" for f in a.get("findings") or [])
-    ind = "".join(f"<tr><th>{e(k)}</th><td>{e(', '.join(engine.defang(x) if k in ('domain', 'email') else x for x in v))}</td></tr>" for k, v in (a.get("indicators") or {}).items())
-    rows = lambda xs, f: "".join(f"<tr><td class=n>{e(x['at'].replace('T', ' '))}</td><td>{e(x['by'])}</td><td>{f(x)}</td></tr>" for x in xs)
-    person = "[hidden]" if hide and c["person"] else c["person"]
-    contact = "[hidden]" if hide and c["contact"] else c["contact"]
-    doc = f"""<!DOCTYPE html><html lang=en><meta charset=utf-8><title>{e(c['ref'])} case report</title><style>
-body{{font:14px/1.5 "Segoe UI",sans-serif;color:#191919;max-width:800px;margin:32px auto;padding:0 24px}}h1{{font-size:24px;margin:0}}h2{{font-size:16px;margin:28px 0 8px;border-bottom:1px solid #ccc;padding-bottom:4px}}
-table{{border-collapse:collapse;width:100%}}th,td{{text-align:left;vertical-align:top;padding:5px 12px 5px 0;border-bottom:1px solid #eee;overflow-wrap:anywhere}}th{{width:170px;font-weight:600}}.n{{white-space:nowrap}}
-pre{{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f5f5;padding:12px;font:13px/1.5 Consolas,monospace}}.q{{color:#555}}li{{margin-bottom:8px}}.s{{color:#555}}</style>
-<h1>{e(c['title'])}</h1><p class=s>{e(c['ref'])} · {e(settings()['org'])} · printed {e(now().replace('T', ' '))} by {e(u['display'])}</p>
-<h2>Summary</h2><table><tr><th>Assessment</th><td>{e(a.get('label'))} ({e(a.get('score', 0))}/100)</td></tr><tr><th>Scam type</th><td>{e(engine.TYPES.get(c['type']))}</td></tr>
-<tr><th>Status</th><td>{e(c['status'])}</td></tr><tr><th>Received by</th><td>{e(c['channel'])}</td></tr><tr><th>Reported loss</th><td>S${c['loss']:,.2f}</td></tr><tr><th>Person helped</th><td>{e(person)}</td></tr><tr><th>Contact</th><td>{e(contact)}</td></tr>
-<tr><th>Police report no.</th><td>{e(c['report_no'])}</td></tr><tr><th>Opened</th><td>{e(c['created'].replace('T', ' '))}</td></tr></table>
-<h2>Warning signs</h2><ol>{li or '<li>None recorded</li>'}</ol><h2>Numbers, sites and accounts</h2><table>{ind or '<tr><td>None found</td></tr>'}</table>
-<h2>Original message</h2><pre>{e(show(engine.defang(c['text'])))}</pre>
-<h2>Evidence fingerprints (SHA-256)</h2><table>{rows(c['evidence'], lambda x: e(x['name']) + '<br><small>' + e(x['sha256']) + '</small>') or '<tr><td>None</td></tr>'}</table>
-<h2>Notes</h2><table>{rows(c['notes'], lambda x: e(show(x['text']))) or '<tr><td>None</td></tr>'}</table><h2>History</h2><table>{rows(c['history'], lambda x: e(x['text']))}</table>
-<p class=s>Links are written as hxxp and [.] so they cannot be clicked by accident. This is a volunteer's assessment, not an official finding. It is not a police report.</p></html>"""
-    VAULT.log(u["username"], "case.report", c["ref"] + (" (personal data hidden)" if hide else ""))
-    return {"html": doc, "name": f"{c['ref']}.html"}
+    for e in c["evidence"]:
+        if e.get("file"):
+            VAULT.drop_file(e["file"])
+    VAULT.delete("case", c["id"])
+    VAULT.log(u["username"], "finding.delete", c["ref"])
+    return {"ok": True}
 
 
 def to_csv(head, rows):
@@ -410,16 +605,21 @@ def to_csv(head, rows):
 @route("cases/export", "lead")
 def r_cases_export(u, b):
     n = names()
-    rows = [[c["ref"], c["created"], c["status"], engine.TYPES.get(c["type"], ""), c["channel"], c["loss"], c["assessment"].get("score", 0), n.get(c["owner"], ""), c["report_no"], c["title"]] for c in visible_cases(u)]
+    rows = [[c["ref"], c["created"], c["seen"], c["status"], engine.TYPES.get(c["type"], ""), c["channel"], c["link"], c["account"], c["assessment"].get("score", 0), n.get(c["owner"], ""), *(next((r["at"] for r in c.get("reports", []) if r["to"] == k), "") for k in ("group", "spf")), next((r["ref"] for r in c.get("reports", []) if r["to"] == "spf"), ""), c["title"]] for c in visible_cases(u)]
     VAULT.log(u["username"], "cases.export", f"{len(rows)} cases")
-    return {"csv": to_csv(["ref", "created", "status", "type", "channel", "loss_sgd", "score", "owner", "police_report", "title"], rows), "name": "cases.csv"}
+    return {"csv": to_csv(["ref", "created", "seen", "status", "type", "platform", "link", "account", "score", "owner", "sent_to_group", "sent_to_spf", "spf_reference", "title"], rows), "name": "findings.csv"}
 
 
 @route("bundle/export", "lead")
 def r_bundle_export(u, b):
     ids = set(b.get("ids") or [])
     cases = [c for c in visible_cases(u) if not ids or c["id"] in ids] if b.get("cases", True) else []
-    raw = seal_bundle({"v": 1, "from": settings()["org"], "at": now(), "cases": cases, "ind": list(VAULT.all("ind").values())}, str(b.get("passphrase") or ""))
+    room, blobs = 30_000_000, {}
+    for e in (e for c in cases for e in c["evidence"] if e.get("file")):
+        if e["size"] <= min(room, 5_000_000):
+            room -= e["size"]
+            blobs[e["file"]] = base64.b64encode(VAULT.get_file(e["file"]) or b"").decode()
+    raw = seal_bundle({"v": 2, "files": blobs, "from": settings()["org"], "at": now(), "cases": [{k: v for k, v in c.items() if k != "private"} for c in cases], "ind": list(VAULT.all("ind").values())}, str(b.get("passphrase") or ""))
     VAULT.log(u["username"], "bundle.export", f"{len(cases)} cases, {len(VAULT.all('ind'))} registry entries")
     return {"b64": base64.b64encode(raw).decode(), "name": f"scamsniffer-share-{dt.date.today()}.ssb"}
 
@@ -433,9 +633,10 @@ def r_bundle_import(u, b):
         for x in d.get("cases", [])[:20_000]:
             try:
                 c = {"id": re.fullmatch(r"[0-9a-f]{16}", x["id"]).group(0), "ref": re.fullmatch(r"SS-\d{4}-\d{4,}(?:-[A-Z0-9]+)?", x["ref"]).group(0), "created": S(x["created"], 19), "updated": S(x["updated"], 19),
-                     "created_by": S(x["created_by"], 40), "owner": S(x["owner"], 40), "title": "", "status": "new", "type": "", "channel": "", "person": "", "contact": "", "loss": 0, "text": "", "report_no": "", "followup": "",
-                     "notes": [{"at": S(i["at"], 19), "by": S(i["by"]), "text": S(i["text"], 5000)} for i in x["notes"]], "history": [{"at": S(i["at"], 19), "by": S(i["by"]), "text": S(i["text"], 500)} for i in x["history"]],
-                     "evidence": [{"at": S(i["at"], 19), "by": S(i["by"]), "name": S(i["name"]), "size": int(i["size"]), "sha256": S(i["sha256"], 64)} for i in x["evidence"]]}
+                     "created_by": S(x["created_by"], 40), "owner": S(x["owner"], 40), "title": "", "status": "new", "type": "", "channel": "", "link": "", "account": "", "seen": "", "summary": "", "text": "", "followup": "",
+                     "reports": [{"at": S(i["at"], 19), "by": S(i["by"]), "to": i["to"], "ref": S(i["ref"], 100)} for i in x.get("reports", []) if i["to"] in reporting.TO],
+                     "notes": [{"at": S(i["at"], 19), "by": S(i["by"]), "text": S(i["text"], 5000), **({"old": True} if i.get("old") or "reports" not in x else {})} for i in x["notes"]], "history": [{"at": S(i["at"], 19), "by": S(i["by"]), "text": S(i["text"], 500)} for i in x["history"]],
+                     "evidence": [{"at": S(i["at"], 19), "by": S(i["by"]), "name": S(i["name"]), "size": int(i["size"]), "sha256": S(i["sha256"], 64), "source": S(i.get("source"), 200), "dhash": S(i.get("dhash"), 16), "file": i["file"] if re.fullmatch(r"[0-9a-f]{20}", str(i.get("file"))) else ""} for i in x["evidence"]]}
                 case_fields(c, x)
                 a = x.get("assessment") or {}
                 c["assessment"] = {"score": max(0, min(100, int(a.get("score") or 0))), "level": a.get("level") if a.get("level") in ("high", "medium", "low", "none") else "none", "label": S(a.get("label"), 60), "at": S(a.get("at"), 19),
@@ -450,6 +651,15 @@ def r_bundle_import(u, b):
             if refs.get(c["ref"], c["id"]) != c["id"]:
                 c["ref"] += "-" + c["id"][:3].upper()
             refs[c["ref"]] = c["id"]
+            for e in c["evidence"]:
+                blob = base64.b64decode((d.get("files") or {}).get(e["file"], "")) if e["file"] else b""
+                have = VAULT.get_file(e["file"]) if e["file"] else None
+                if have is None and blob and hashlib.sha256(blob).hexdigest() == e["sha256"]:
+                    VAULT.put_file(e["file"], blob)
+                elif have is None or hashlib.sha256(have).hexdigest() != e["sha256"]:
+                    e["file"] = ""  # keep the fingerprint only
+            if mine and mine.get("private"):
+                c["private"] = mine["private"]
             VAULT.put("case", c["id"], c)
             updated, added = updated + bool(mine), added + (not mine)
         for x in d.get("ind", [])[:200_000]:
@@ -459,7 +669,7 @@ def r_bundle_import(u, b):
                     regs += 1
             except (KeyError, TypeError, UserError):
                 continue
-    VAULT.log(u["username"], "bundle.import", f"{added} new, {updated} updated cases, {regs} registry entries from {S(d.get('from'), 80)}")
+    VAULT.log(u["username"], "bundle.import", f"{added} new, {updated} updated findings, {regs} registry entries from {S(d.get('from'), 80)}")
     return {"added": added, "updated": updated, "registry": regs}
 
 
@@ -519,7 +729,7 @@ def r_registry_import(u, b):
 @route("osint/meta", "viewer")
 def r_osint_meta(u, b):
     s = settings()
-    return {"keywords": osint.KEYWORDS, "sources": osint.SOURCES, "dorks": osint.DORKS, "chosen": s["keywords"], "chosen_sources": s["sources"], "monitor": s["monitor"]}
+    return {"keywords": osint.KEYWORDS, "sources": osint.SOURCES, "dorks": osint.DORKS, "platforms": osint.PLATFORMS, "themes": osint.THEMES, "chosen": s["keywords"], "chosen_sources": s["sources"], "monitor": s["monitor"]}
 
 
 @route("osint/start", "volunteer")
@@ -546,12 +756,15 @@ def r_osint_stop(u, b):
 @route("osint/results", "viewer")
 def r_osint_results(u, b):
     q, st = S(b.get("q")).lower(), b.get("state")
-    rows = [r for r in VAULT.all("osint").values() if (not st or r["state"] == st) and (not q or q in f"{r['title']} {r['snippet']} {r['site']}".lower()) and (not b.get("priority") or r["priority"] == b["priority"])]
+    rows = [r for r in VAULT.all("osint").values() if (not st or r["state"] == st) and (not q or q in f"{r['title']} {r['snippet']} {r['site']}".lower()) and (not b.get("priority") or r["priority"] == b["priority"]) and (not b.get("kind") or r.get("kind", "news") == b["kind"])]
+    count = {k: sum(1 for r in VAULT.all("osint").values() if r["state"] == "new" and r.get("kind", "news") == k) for k in ("site", "post", "news")}
     rows.sort(key=lambda r: r["date"] or r["found"], reverse=True)
+    if b.get("kind") == "site":
+        rows.sort(key=lambda r: ("high", "medium", "low").index(r["priority"]))
     if b.get("csv"):
         need(RANK[u["role"]] >= 1)
         return {"csv": to_csv(["title", "source", "site", "url", "snippet", "date", "priority", "types", "keyword", "state", "found"], [[r["title"], osint.SOURCES[r["source"]], r["site"], r["url"], r["snippet"], r["date"], r["priority"], "; ".join(r["types"]), r["keyword"], r["state"], r["found"]] for r in rows]), "name": "osint.csv"}
-    return {"rows": rows[:400], "total": len(rows)}
+    return {"rows": rows[:400], "total": len(rows), "count": count}
 
 
 @route("osint/mark", "volunteer")
@@ -582,17 +795,21 @@ def r_stats(u, b):
         if c["channel"]:
             chans[c["channel"]] = chans.get(c["channel"], 0) + 1
     top = lambda d: sorted(d.items(), key=lambda x: -x[1])[:8]
-    openc = [c for c in cs if c["status"] != "closed"]
-    news = sorted((r for r in VAULT.all("osint").values() if r["state"] != "dismissed"), key=lambda r: r["date"] or r["found"], reverse=True)
-    return {"total": len(cs), "open": len(openc), "loss": sum(c["loss"] for c in cs), "high": sum(1 for c in openc if c["assessment"].get("level") == "high"), "registry": len(VAULT.all("ind")),
-            "confirmed": sum(1 for r in VAULT.all("ind").values() if r["status"] == "confirmed"), "osint_new": sum(1 for r in VAULT.all("osint").values() if r["state"] == "new"),
-            "weeks": list(per.items()), "types": top(types), "channels": top(chans), "due": sorted([{"id": c["id"], "ref": c["ref"], "title": c["title"], "followup": c["followup"]} for c in openc if c["followup"] and c["followup"] <= (today + dt.timedelta(days=3)).isoformat()], key=lambda c: c["followup"])[:8],
+    openc = [c for c in cs if c["status"] in ("new", "ready")]
+    month = (dt.datetime.now() - dt.timedelta(days=30)).isoformat()
+    ps = [p for p in VAULT.all("patrol").values() if p["start"] >= month and (p["by"] == u["id"] or RANK[u["role"]] >= 2)] if RANK[u["role"]] else []
+    new = [r for r in VAULT.all("osint").values() if r["state"] == "new"]
+    news = sorted((r for r in VAULT.all("osint").values() if r["state"] != "dismissed" and r.get("kind", "news") == "news"), key=lambda r: r["date"] or r["found"], reverse=True)
+    return {"total": len(cs), "open": len(openc), "ready": sum(1 for c in openc if c["status"] == "ready"), "spf": sum(1 for c in cs if any(r["to"] == "spf" for r in c.get("reports", []))), "removed": sum(1 for c in cs if c["status"] == "removed"),
+            "patrols": len(ps), "searches": sum(len(p["searches"]) for p in ps), "registry": len(VAULT.all("ind")), "sites_new": sum(1 for r in new if r.get("kind") == "site"),
+            "weeks": list(per.items()), "types": top(types), "channels": top(chans),
+            "todo": [{"id": c["id"], "ref": c["ref"], "title": c["title"], "missing": reporting.missing(c), "status": c["status"], "followup": c["followup"]} for c in sorted(openc, key=lambda c: (c["status"] != "ready", c["followup"] or "9", c["created"]))[:8]],
             "news": [{k: r[k] for k in ("title", "url", "site", "date", "priority")} for r in news[:6]], "scope": "all" if RANK[u["role"]] >= 2 else "own", "feeds": FEEDS.info}
 
 
 @route("content", "viewer")
 def r_content(u, b):
-    return {"hotlines": content.HOTLINES, "links": content.LINKS, "checked": content.CHECKED, "first": content.FIRST, "playbooks": content.PLAYBOOKS, "replies": content.REPLIES, "types": engine.TYPES,
+    return {"hotlines": content.HOTLINES, "links": content.LINKS, "checked": content.CHECKED, "rules": content.RULES, "platform_help": content.PLATFORM_HELP, "first": content.FIRST, "playbooks": content.PLAYBOOKS, "replies": content.REPLIES, "types": engine.TYPES,
             "tips": {k: {"what": v[0], "do": v[1]} for k, v in content.TIPS.items()}, "channels": CHANNELS, "statuses": STATUSES, "kinds": sorted(KINDS)}
 
 
@@ -673,7 +890,7 @@ def r_recovery(u, b):
 @route("settings", "admin")
 def r_settings(u, b):
     s = settings()
-    return {**{k: s[k] for k in ("org", "idle", "monitor", "keywords", "sources")}, "keys": {k: bool(s["keys"].get(k)) for k in ("virustotal", "safebrowsing", "urlhaus")},
+    return {**{k: s[k] for k in ("org", "idle", "monitor", "keywords", "sources", "form_name", "form_url", "group_name", "group_url")}, "keys": {k: bool(s["keys"].get(k)) for k in ("virustotal", "safebrowsing", "urlhaus")},
             "feeds": FEEDS.info, "folder": str(DATA), "backups": sorted((p.name for p in (DATA / "backups").glob("*.db")), reverse=True)[:12]}
 
 
@@ -682,6 +899,14 @@ def r_settings_save(u, b):
     s = settings()
     if "org" in b:
         s["org"] = S(b["org"], 80) or "Cyber Guardian volunteers"
+    for k in ("form_name", "group_name"):
+        if k in b:
+            s[k] = S(b[k], 80) or {"form_name": content.FORM["name"], "group_name": "Volunteer group"}[k]
+    for k in ("form_url", "group_url"):
+        if k in b:
+            v = S(b[k], 500)
+            need(not v or re.match(r"https://[\w.-]+\.[a-z]{2,}(?:/|$)", v), "Links must start with https://", 400)
+            s[k] = v or (content.FORM["url"] if k == "form_url" else "")
     if "idle" in b:
         s["idle"] = max(5, min(240, int(b["idle"])))
     if "monitor" in b:
@@ -850,6 +1075,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return (m.group(1), s) if s and time.time() - s["seen"] <= s["idle"] else (None, None)
 
     def open_session(self, r, extra=None):
+        upgrade_cases()
         t = secrets.token_urlsafe(32)
         SESSIONS[t] = {"uid": r["id"], "seen": time.time(), "idle": settings()["idle"] * 60}
         if FEEDS.stale():
@@ -939,11 +1165,11 @@ def main():
                 return open_window(f"http://127.0.0.1:{port}/")
     except (OSError, ValueError):
         pass
-    for p in (DATA / "tmp").glob("*.img"):  # screenshots left by a crash
-        p.unlink(missing_ok=True)
+    for p in (DATA / "tmp").glob("*"):  # screenshots left by a crash
+        shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
     VAULT = Vault(DATA)
-    SCAN = osint.Scanner(VAULT)
     FEEDS = net.Feeds(DATA)
+    SCAN = osint.Scanner(VAULT, FEEDS)
     want = int(os.environ.get("SCAMSNIFFER_PORT") or 8760)
     for port in [*range(want, want + 20), 0]:
         try:

@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
-import engine, net, tools, vault
+import engine, forensics, net, osint, reporting, tools, vault
 
 SCAMS = {
     "phishing": ["DBS: Your account has been suspended. Verify now at https://dbs-secure.top/login or it will be terminated within 24 hours",
@@ -91,6 +91,38 @@ class Files(unittest.TestCase):
         for u in ("http://127.0.0.1/", "http://localhost/", "http://2130706433/", "http://[::1]/"): self.assertNotIn(200, [c["status"] for c in net.visit(u)["chain"]])
 
 
+class Forensics(unittest.TestCase):
+    def test_metadata(self):
+        import struct
+        def tiff():
+            gps, exif = 8 + 2 + 12 * 3 + 4, 0
+            data = struct.pack("<H", 3) + struct.pack("<HHII", 0x010F, 2, 6, 200) + struct.pack("<HHII", 0x0131, 2, 10, 210) + struct.pack("<HHII", 0x8825, 4, 1, gps) + b"\0" * 4
+            g = struct.pack("<H", 4) + struct.pack("<HHI4s", 1, 2, 2, b"N\0\0\0") + struct.pack("<HHII", 2, 5, 3, 230) + struct.pack("<HHI4s", 3, 2, 2, b"E\0\0\0") + struct.pack("<HHII", 4, 5, 3, 260)
+            b = bytearray((b"II*\0" + struct.pack("<I", 8) + data + g).ljust(300, b"\0"))
+            b[200:206], b[210:220] = b"Apple\0", b"Photoshop\0"
+            b[230:254], b[260:284] = struct.pack("<6I", 1, 1, 17, 1, 0, 1), struct.pack("<6I", 103, 1, 51, 1, 0, 1)
+            return bytes(b)
+        seg = b"Exif\0\0" + tiff()
+        m, notes = forensics.image_info(b"\xff\xd8\xff\xe1" + struct.pack(">H", len(seg) + 2) + seg + b"\xff\xda\0\2\xff\xd9" + b"PK\x03\x04" * 40)
+        self.assertEqual((m["Camera maker"], m["GPS position"]), ("Apple", "1.283333, 103.850000")); self.assertTrue(any("extra bytes" in n for n in notes)); self.assertTrue(any("editing software" in n for n in notes))
+        self.assertEqual(forensics.document_info(b"%PDF-1.4 /Author (Tan \\(HR\\)) /CreationDate (D:20261201103000+08'00')"), {"Author": "Tan (HR)", "CreationDate": "2026-12-01 10:30"})
+        for junk in (b"\xff\xd8\xff\xe1\xff\xff", b"\x89PNG\r\n\x1a\n\xff\xff\xff\xffIHDR", b"%PDF /Author <FEFF0>", b"\xff\xd8\xff\xe1\0\x20Exif\0\0II*\0\xff\xff\xff\xff"): tools.inspect_file("x", junk)
+
+    def test_text_tools(self):
+        self.assertEqual(forensics.decode("https://l.facebook.com/l.php?u=https%3A%2F%2Fevil.top%2Fa")["text"], "https://evil.top/a")
+        self.assertEqual(forensics.decode("aHR0cDovL2V2aWwudG9wL2xvZ2lu")["text"], "http://evil.top/login"); self.assertEqual(forensics.decode("hello there")["steps"], [])
+        a = "Earn $300 daily just like videos on YouTube, contact Amy at 91234567 to start your first task today"
+        self.assertGreater(forensics.similarity(a, a.replace("Amy", "Ben").replace("300", "500")), 60); self.assertLess(forensics.similarity(a, GENUINE[0]), 20)
+        i = forensics.page_intel("https://evil.top/", b"<form action='https://collect.icu/p'><a href='https://wa.me/6591234567'>x</a><script>fbq('init', '123456789012345')</script> G-ABCD123456")
+        self.assertEqual({x["kind"] for x in i["ids"]}, {"Google Analytics", "Meta Pixel"}); self.assertEqual((i["forms"], i["contacts"]), (["https://collect.icu/p"], ["https://wa.me/6591234567"]))
+
+    def test_hunting_noise(self):
+        for bad in ("singpass-verify.top", "dbs-login.top", "ocbc-secure.com", "dbs-secure.vercel.app"): self.assertTrue(osint._imitates(bad), bad)
+        for host, title, want in (("ninjavan-sh.top", "Suspected Phishing | Cloudflare", "high"), ("carousellpay.sureauth-gate.us.cc", "", "high"), ("singtel.netlify.app", "Login | Singtel", "high"), ("www.ocbc.com.hk", "OCBC - Personal Banking", "low"), ("carousell.de", "steht zum Verkauf", "low"), ("singpost.uk", "Ian's Singpost", "low"), ("carousell.tv", "Carousell", "low")):
+            self.assertEqual(osint.grade(host, title), want, host)
+        for ok in ("simplygoodboutique.com", "trustbank.dz", "clients.dbs.lv", "consulta-cpf.com.br", "dbs.thecommencementgroup.com", "www.dbs.com.sg", "singpass.gov.sg"): self.assertFalse(osint._imitates(ok), ok)
+
+
 class App(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -132,11 +164,11 @@ class App(unittest.TestCase):
     def test_1_roles_and_cases(self):
         for n, r in (("vol.one", "volunteer"), ("vol.two", "volunteer"), ("lead1", "lead"), ("view1", "viewer")): self.add(n, r)
         msg = "Transfer to safe account for investigation. Call +65 9123 4567, visit http://dbs-verify.top/login secretvictimtext"
-        s, c = self.call("case/create", {"text": msg, "loss": "1,200", "channel": "SMS", "register": True, "assessment": {}}, "vol.one"); self.assertEqual(s, 200, c)
+        s, c = self.call("case/create", {"text": msg, "summary": "Seen in a chat group", "channel": "SMS", "register": True, "assessment": {}}, "vol.one"); self.assertEqual(s, 200, c)
         self.assertEqual(self.call("case/get", {"id": c["id"]}, "vol.two")[0], 404)
-        self.assertEqual(self.call("case/update", {"id": c["id"], "status": "closed"}, "vol.two")[0], 404)
+        self.assertEqual(self.call("case/update", {"id": c["id"], "status": "ready"}, "vol.two")[0], 404)
         self.assertEqual(self.call("cases", {}, "view1")[0], 403)
-        self.assertEqual(self.call("case/get", {"id": c["id"]}, "lead1")[1]["case"]["loss"], 1200)
+        self.assertEqual(self.call("case/get", {"id": c["id"]}, "lead1")[1]["case"]["summary"], "Seen in a chat group")
         for p in ("users", "audit", "settings", "backup", "case/delete", "users/create"): self.assertEqual(self.call(p, {}, "lead1")[0], 403, p)
         for p in ("cases/export", "bundle/export", "registry/delete", "registry/import"): self.assertEqual(self.call(p, {}, "vol.one")[0], 403, p)
         self.assertEqual(self.call("case/update", {"id": c["id"], "owner": "x"}, "vol.one")[0], 403)
@@ -146,19 +178,41 @@ class App(unittest.TestCase):
         self.assertEqual(self.call("registry/save", {"kind": "phone", "value": "91234567", "status": "confirmed"}, "lead1")[0], 200)
         self.assertGreaterEqual(self.call("analyse", {"text": "call 91234567"}, "vol.two")[1]["result"]["score"], 85)
         self.assertEqual(self.call("registry/save", {"kind": "domain", "value": "dbs.com.sg"}, "lead1")[0], 400)
-        s, rep = self.call("case/report", {"id": c["id"], "redact": True}, "vol.one"); self.assertNotIn("9123 4567", rep["html"])
+        png = b"\x89PNG\r\n\x1a\n" + b"evidencebytes" * 9
+        s, e = self.call("evidence/add?" + urllib.parse.urlencode({"id": c["id"], "name": "../shot<1>.png", "dhash": "00ff00ff00ff00ff"}), raw=png, who="vol.one"); self.assertEqual(s, 200, e)
+        self.assertEqual(self.call("evidence/get", {"id": c["id"], "file": e["file"]}, "vol.two")[0], 404)
+        g = self.call("evidence/get", {"id": c["id"], "file": e["file"]}, "vol.one")[1]; self.assertTrue(g["intact"]); self.assertEqual(base64.b64decode(g["b64"]), png)
         s, x = self.call("case/create", {"text": "hello", "title": "<script>alert(1)</script>"}, "vol.one")
-        self.assertNotIn("<script>", self.call("case/report", {"id": x["id"]}, "vol.one")[1]["html"])
+        self.assertNotIn(c["id"], [i["id"] for i in self.call("forensic", {"tool": "verify", "value": __import__("hashlib").sha256(png).hexdigest()}, "vol.two")[1]["rows"]])
+        # reports
+        b = self.call("report/build", {"ids": [c["id"]]}, "vol.one")[1]
+        self.assertIn("dbs-verify[.]top", b["group"]); self.assertNotIn("http://dbs-verify.top", b["group"])
+        self.assertIn("http://dbs-verify.top/login", next(f["value"] for f in b["form"] if f["label"] == "Details")); self.assertIn("i-witness", b["form_url"])
+        self.assertEqual(self.call("report/build", {"ids": [c["id"]]}, "vol.two")[0], 404)
+        self.assertEqual(self.call("report/sent", {"ids": [c["id"]], "to": "spf", "ref": "IW-1"}, "vol.one")[0], 200)
+        got = self.call("case/get", {"id": c["id"]}, "vol.one")[1]["case"]; self.assertEqual((got["status"], got["reports"][0]["ref"]), ("reported", "IW-1"))
+        z = zipfile.ZipFile(io.BytesIO(base64.b64decode(self.call("report/pack", {"ids": [c["id"], x["id"]]}, "vol.one")[1]["b64"])))
+        self.assertEqual(z.read(f"{c['ref']}/evidence/{got['evidence'][0]['name']}"), png); self.assertTrue(all(".." not in n.split("/") for n in z.namelist()))
+        self.assertNotIn("<script>", z.read(f"{x['ref']}/report.html").decode())
+        # patrol
+        self.call("patrol", {"do": "start"}, "vol.one"); self.call("patrol", {"do": "search", "where": "TikTok", "q": "earn daily"}, "vol.one")
+        y = self.call("case/create", {"link": "https://ocbc-verify.top/a", "channel": "TikTok"}, "vol.one")[1]
+        p = self.call("patrol", {"do": "stop"}, "vol.one")[1]["ended"]; self.assertIn("TikTok: earn daily", p["text"]); self.assertIn(y["ref"], p["text"])
+        self.assertEqual(self.call("patrol", {}, "vol.two")[1]["past"], []); self.assertEqual(self.call("patrol", {}, "view1")[0], 403)
+        self.assertGreaterEqual(self.call("case/get", {"id": y["id"]}, "vol.one")[1]["case"]["assessment"]["score"], 60)
+        self.assertIn("Submitted to the police form: 1", self.call("report/summary", {"days": 7}, "lead1")[1]["text"])
+        self.assertEqual(self.call("settings/save", {"form_url": "javascript:alert(1)"})[0], 400); self.assertEqual(self.call("settings/save", {"form_url": "https://form.gov.sg/abc"})[0], 200)
         # share file round trip
         s, b = self.call("bundle/export", {"passphrase": "sharing words 1"}, "lead1"); raw = base64.b64decode(b["b64"])
         self.assertEqual(self.call("case/delete", {"id": c["id"]})[0], 200)
         self.assertEqual(self.call("bundle/import", raw=raw, who="lead1", headers={"X-Passphrase": "wrong"})[0], 403)
         self.assertEqual(self.call("bundle/import", raw=raw, who="lead1", headers={"X-Passphrase": "sharing%20words%201"})[1]["added"], 1)
-        self.assertEqual(self.call("case/get", {"id": c["id"]}, "lead1")[1]["case"]["ref"], c["ref"])
+        back = self.call("case/get", {"id": c["id"]}, "lead1")[1]["case"]; self.assertEqual((back["ref"], back["reports"][0]["ref"]), (c["ref"], "IW-1"))
+        self.assertEqual(base64.b64decode(self.call("evidence/get", {"id": c["id"], "file": back["evidence"][0]["file"]}, "lead1")[1]["b64"]), png)
 
     def test_2_disk_is_encrypted(self):
         blob = b"".join(p.read_bytes() for p in self.dir.glob("scamsniffer.db*"))
-        for s in (b"secretvictimtext", b"9123", b"correct horse"): self.assertNotIn(s, blob)
+        for s in (b"secretvictimtext", b"evidencebytes", b"9123", b"correct horse"): self.assertNotIn(s, blob)
 
     def test_3_web_protection(self):
         self.assertEqual(self.call("users", headers={"Host": "evil.com"})[0], 403)

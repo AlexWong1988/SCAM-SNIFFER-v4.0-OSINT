@@ -1,5 +1,7 @@
-SCAM SNIFFER 4
-For Cyber Guardian volunteers in Singapore. Runs on Windows 10 and 11 (64-bit).
+SCAM SNIFFER 4.1
+For Cyber Guardian volunteers in Singapore: search for scams, record the
+evidence, then report to your group and the SPF form.
+Runs on Windows 10 and 11 (64-bit).
 Nothing to install.
 
 
@@ -15,29 +17,48 @@ START
   5. When finished, choose "Exit program" before unplugging a USB drive.
 
 
-WHAT IT DOES
-  Check a message   Paste text, a link, a number or e-mail headers. Or drop in
-                    a screenshot, QR code, .eml, PDF, Office or APK file. It
-                    finds warning signs, names the scam type, looks up links
-                    and writes a reply in English, Chinese, Malay or Tamil.
-  Dashboard         Case numbers, losses, scam types, follow-ups, scam news.
-  Cases             Notes, status, owner, evidence fingerprints and reports.
-                    Open a report in a browser and press Ctrl+P for a PDF.
-  Scam registry     Your team's list of scam numbers, sites, accounts and
-                    wallets. Every check is compared with it.
-  OSINT scanner     Searches news, police advisories, forums and posts. Can
-                    repeat by itself while the app is open (Settings).
-  Tools             Website check, short-link expander, lookalike sites,
-                    phone, crypto wallet, QR code, bulk check, hide personal
+A PATROL, STEP BY STEP
+  1. Search > Start patrol. It keeps a record of where you looked.
+  2. Search by hand on Facebook ads, TikTok, Carousell, Telegram and others,
+     or run the automatic scan for fake Singapore bank and agency sites.
+  3. Record a finding. Paste screenshots with Ctrl+V. For a website, Capture
+     saves the picture, source, certificate and time for you.
+  4. Report. Copy the prepared answers into the SPF form and submit it
+     yourself. Then copy the message to your group. Links in the group
+     message are made unclickable.
+  5. End patrol, and copy the patrol report for your team lead.
+
+  Observe only. Never message, join, buy from or test a suspected scammer.
+
+
+FIRST SET-UP FOR THE TEAM (administrator)
+  Settings > Where volunteers report. Enter the SPF form your team was given
+  and your group chat link. Until then the public i-Witness page is used.
+  The app never submits a form or posts a message by itself.
+
+
+THE PAGES
+  Search            Patrols, platform searches, automatic scan, results.
+  Findings          What you found, with encrypted screenshots and files.
+  Report            SPF form answers, group message, platform take-down,
+                    evidence pack (ZIP) and activity summary.
+  Check an item     Not sure? Paste text, a link, a screenshot or a file.
+  Forensic tools    Websites: investigate, capture, page identifiers, short
+                    links, lookalikes, hosting, web archive.
+                    Accounts: Telegram channel, phone, crypto wallet.
+                    Files: hidden details (camera, GPS, author), earlier
+                    use in findings, reverse image links, editing check, QR.
+                    Text: compare wording, decode, bulk check, hide personal
                     data, make links safe.
-  Help a victim     First steps for each situation, and who to call.
-  Accounts          Roles, password resets, lockout and activity log.
+  Scam registry     Your team's list of numbers, sites, accounts, wallets.
+  Handy info        Hotlines, first steps and replies, if someone asks you
+                    for help.
 
 
 ROLES
-  Viewer            Runs checks and searches the registry. No cases.
-  Volunteer         Also opens cases. Sees only own or assigned cases.
-  Team lead         Also sees all cases, confirms registry entries, shares.
+  Viewer            Searches, checks and uses the tools. No findings.
+  Volunteer         Also patrols, records and reports. Sees own findings.
+  Team lead         Also sees all findings, confirms registry, shares.
   Administrator     Also manages accounts, settings, backups and the log.
 
 
@@ -45,20 +66,30 @@ GOOD TO KNOW
   - The result is guidance, not proof. "No known signs found" does not mean
     safe. If unsure, call the ScamShield Helpline at 1799.
   - Message text stays on this PC. If online look-up is ticked, site names go
-    to Google DNS, rdap.org and urlscan.io. "Also visit the links", and the
-    Website and Short link tools, contact the site itself, which then sees
-    your internet address. Untick both boxes to keep a check offline.
-  - Cases, registry and keys are encrypted (AES-256). Usernames, names and
-    roles are not. Exported reports and CSV files are not encrypted either.
+    to Google DNS, rdap.org and urlscan.io. "Also visit the links", Capture
+    and the website tools contact the site itself, which then sees your
+    internet address. Other tools ask rdap.org, archive.org or t.me.
+    Untick both boxes to keep a check offline.
+  - Findings, evidence, registry and keys are encrypted (AES-256).
+    Usernames, names and roles are not. Exported packs and CSV files are not encrypted either.
   - Anyone with a password and a copy of the data folder has the means to
     decrypt it with other software. Roles limit what the app shows. Give
     accounts only to people you trust, and protect the folder.
   - Each copy has its own data. Two PCs do not sync. Team leads can swap
-    encrypted files with Cases > Share and Import shared.
-  - Record only what you need about a victim. Initials are enough.
+    encrypted files with Findings > Share and Import shared.
+  - Scan results marked High are leads, not proof. Investigate first.
+  - Hide the faces and details of innocent people before you share pictures.
   - This tool is independent. It is not run or endorsed by the Singapore
-    Police Force, ScamShield or any bank. Saving a case does not report it.
+    Police Force, ScamShield or any bank. Saving a finding does not report it.
   - Ask fluent speakers to review the Chinese, Malay and Tamil replies.
+
+
+UPGRADING FROM 4.0
+  Exit the old program. Extract 4.1 to a new folder, then copy the "data"
+  folder from the old ScamSniffer-v4 folder into the new one. Sign in as
+  usual. A backup is made first, in data\backups. Victim details from old
+  cases stay visible on screen, but are left out of reports and shared files.
+  Notes from old cases are left out of reports, but are in shared files.
 
 
 PROBLEMS
@@ -76,6 +107,7 @@ FOR DEVELOPERS
   app\vault.py     encryption, accounts, activity log
   app\engine.py    offline rules. Add or tune scam patterns in list R.
   app\net.py       online look-ups          app\osint.py    OSINT sources
+  app\forensics.py metadata, capture        app\reporting.py  form, group text
   app\tools.py     files, e-mail, OCR       app\content.py  hotlines, replies
   app\web\         interface
   Tests:  runtime\python.exe tests\run_tests.py

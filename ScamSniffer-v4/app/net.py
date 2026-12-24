@@ -6,7 +6,7 @@ from pathlib import Path
 
 import engine
 
-UA = "ScamSniffer/4.0 (volunteer scam-checking tool)"
+UA = "ScamSniffer/4.1 (volunteer scam-checking tool)"
 BROWSER_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 POOL = cf.ThreadPoolExecutor(16, "net")
 
@@ -150,7 +150,7 @@ def certificate(host, port=443):
         return {"valid": None, "error": f"no secure connection ({type(e).__name__})"}
 
 
-def visit(url, hops=8):
+def visit(url, hops=8, keep=False):
     """Follow redirects and read the landing page as text. Never runs scripts or submits anything."""
     chain, seen, relaxed = [], set(), set()
     out = {"chain": chain, "findings": []}
@@ -181,7 +181,9 @@ def visit(url, hops=8):
                 continue
             ctype = (r.getheader("Content-Type") or "").lower()
             disp = (r.getheader("Content-Disposition") or "").lower()
-            body = r.read(600_000)
+            body = r.read(3_000_000 if keep else 600_000)
+            if keep:
+                out["_body"], out["_headers"] = body, r.getheaders()
             if "attachment" in disp or "android.package" in ctype or "octet-stream" in ctype or "msdownload" in ctype:
                 out["findings"].append({"weight": .6, "types": ["malware"], "title": "The link downloads a file instead of opening a page", "why": "Do not open the file. App files (.apk) are a common way to take over phones.", "evidence": disp[:120] or ctype})
                 break
@@ -299,7 +301,7 @@ def virustotal(host, key):
 
 
 def safebrowsing(urls, key):
-    body = {"client": {"clientId": "scamsniffer", "clientVersion": "4.0"}, "threatInfo": {
+    body = {"client": {"clientId": "scamsniffer", "clientVersion": "4.1"}, "threatInfo": {
         "threatTypes": ["MALWARE", "SOCIAL_ENGINEERING", "UNWANTED_SOFTWARE", "POTENTIALLY_HARMFUL_APPLICATION"],
         "platformTypes": ["ANY_PLATFORM"], "threatEntryTypes": ["URL"], "threatEntries": [{"url": u} for u in urls]}}
     d = get_json("https://safebrowsing.googleapis.com/v4/threatMatches:find", data=json.dumps(body).encode(),

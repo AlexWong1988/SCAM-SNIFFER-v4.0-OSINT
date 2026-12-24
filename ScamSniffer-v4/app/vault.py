@@ -125,6 +125,7 @@ class Vault:
                 active INTEGER, must_change INTEGER, salt BLOB, wrapped BLOB, mac BLOB, fails INTEGER DEFAULT 0,
                 locked_until REAL DEFAULT 0, created TEXT, last_login TEXT);
             CREATE TABLE IF NOT EXISTS docs(kind TEXT, id TEXT, blob BLOB, PRIMARY KEY(kind,id));
+            CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY, blob BLOB);
             CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY AUTOINCREMENT, blob BLOB, mac BLOB);
         """)
 
@@ -347,6 +348,22 @@ class Vault:
         with self.lock:
             self.all(kind).pop(id_, None)
             self.db.execute("DELETE FROM docs WHERE kind=? AND id=?", (kind, id_))
+
+    # ── evidence files (encrypted, never cached in memory) ──
+    def put_file(self, id_, data):
+        with self.lock:
+            self._need()
+            self.db.execute("INSERT OR REPLACE INTO files VALUES(?,?)", (id_, seal(self._sub("files"), data, id_.encode())))
+
+    def get_file(self, id_):
+        with self.lock:
+            self._need()
+            r = self.db.execute("SELECT blob FROM files WHERE id=?", (id_,)).fetchone()
+            return unseal(self._sub("files"), r[0], id_.encode()) if r else None
+
+    def drop_file(self, id_):
+        with self.lock:
+            self.db.execute("DELETE FROM files WHERE id=?", (id_,))
 
     def bulk(self):
         """Context manager that groups many writes into one fast transaction."""

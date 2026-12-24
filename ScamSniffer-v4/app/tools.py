@@ -2,7 +2,7 @@
 import email, email.policy, email.utils, hashlib, io, json, os, re, secrets, subprocess, tempfile, zipfile
 from pathlib import Path
 
-import engine, net
+import engine, forensics, net
 
 # ── Files ─────────────────────────────────────────────────────────────────────
 MAGIC = [(b"MZ", "Windows program", {"exe", "dll", "scr", "msi", "com", "sys"}), (b"%PDF", "PDF document", {"pdf"}),
@@ -91,6 +91,14 @@ def inspect_file(name, data):
         out["note"] = "Only links and scripts inside the PDF are checked. For the wording, take a screenshot and use the Screenshot tab."
     elif b"\0" not in data[:4000]:
         text = data[:200_000].decode("utf-8", "replace")
+    out["meta"], out["notes"] = {}, []
+    if kind in ("JPEG image", "PNG image", "GIF image") or data[8:12] == b"WEBP":
+        out["meta"], out["notes"] = forensics.image_info(data)
+        kind = "WebP image" if data[8:12] == b"WEBP" else kind
+        if any("extra bytes" in n for n in out["notes"]) and re.search(rb"PK\x03\x04|Rar!|MZ.{60,200}This program", data[-min(len(data), 30_000_000):], re.S):
+            add(.4, ["malware"], "Picture may have another file hidden inside", "An archive or program marker was found in the picture file.")
+    else:
+        out["meta"] = forensics.document_info(data)
     out["kind"] = kind
     out["text"] = text.strip()[:30_000]
     out["findings"] = f
