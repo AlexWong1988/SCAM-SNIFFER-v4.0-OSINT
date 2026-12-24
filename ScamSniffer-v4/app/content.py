@@ -2,6 +2,24 @@
 https://www.scamshield.gov.sg/bank-s-anti-scam-hotline/ - re-check them now and then."""
 
 CHECKED = "24 Dec 2026"
+
+# Public default. Trained volunteers are given their own reporting channel: set that link in Settings.
+FORM = {"name": "SPF i-Witness form", "url": "https://www.police.gov.sg/i-witness"}
+
+# Based on the Cyber Citizens on Patrol FAQ (ncpc.org.sg and police.gov.sg), read on 24 Dec 2026.
+RULES = ["Observe only. Never message, call, join, buy from or test a suspected scammer.",
+         "Use only what is publicly visible. Do not log in to suspicious sites or enter any details, even false ones.",
+         "Record it straight away: screenshot, web address, account name, date and time. Scammers delete quickly.",
+         "Report through the official channel. Do not post accusations or names in public.",
+         "It is an offence to give the police false information on purpose. Write what you saw, not what you guess.",
+         "Danger to someone right now? Call 999. This app and i-Witness are not for emergencies."]
+PLATFORM_HELP = {
+    "Facebook": "Open the post or page > … > Report > Scam, fraud or false information.", "Instagram": "Open the post or profile > … > Report > Scam, fraud or spam.",
+    "Telegram": "Open the channel > ⋮ > Report. Impersonation can also be reported to the @notoscam account.", "WhatsApp": "Open the contact or group info > Report.",
+    "TikTok": "Hold the video, or open the profile > Share > Report > Frauds and scams.", "X": "Open the post > … > Report post.", "YouTube": "Under the video > … > Report > Spam or misleading.",
+    "Carousell": "Open the listing > ⋮ > Report listing.", "Online advertisement": "Use the … or ⓘ on the ad > Report ad.", "LinkedIn / job site": "Open the post or job > … > Report.",
+    "SMS": "Report it in the ScamShield app.", "Phone call": "Report it in the ScamShield app.", "App store": "Play Store: app page > ⋮ > Flag as inappropriate. App Store: Report a Problem."}
+
 HOTLINES = [
     {"name": "ScamShield Helpline", "number": "1799", "note": "24/7. Unsure if it is a scam", "group": "main"},
     {"name": "Police emergency", "number": "999", "note": "Only for urgent police help", "group": "main"},

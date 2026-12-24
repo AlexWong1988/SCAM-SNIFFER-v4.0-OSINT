@@ -113,3 +113,16 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px
   .shell { grid-template-columns: minmax(0, 1fr); } nav { position: static; height: auto; flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); } nav .org, nav .sp { display: none; } nav .brand { width: 100%; }
   main { padding: 18px 16px 48px; } .signs li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
+
+/* patrol, evidence, reports, forensic tools */
+a.btn { display: inline-block; text-decoration: none; } a.btn:hover { background: var(--sunk); }
+.plats { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; } .plats button { text-align: left; white-space: normal; } .plats button span { display: block; font-weight: 400; }
+.bin { border: 2px dashed var(--line); border-radius: 8px; padding: 14px; color: var(--muted); } .bin:focus { border-color: var(--accent); }
+.evs { display: grid; gap: 14px; } .ev1 { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 14px; border-top: 1px solid var(--line); padding-top: 14px; } .ev1 b { overflow-wrap: anywhere; } .ev1 .row { margin-top: 6px; }
+.thumbbtn { padding: 0; border: 0; background: none; } .thumb { display: block; width: 110px; height: 90px; object-fit: cover; object-position: top; border: 1px solid var(--line); border-radius: 6px; background: var(--sunk); } .thumb.ph { display: grid; place-items: center; font-weight: 700; color: var(--muted); }
+.full { max-width: 100%; height: auto; border: 1px solid var(--line); }
+textarea.one { min-height: 0; resize: vertical; }
+td.acts { text-align: right; } td.acts button { margin: 0 0 5px 5px; }
+.toolwrap { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 22px; align-items: start; } .toolnav { display: grid; gap: 16px; } .toolnav h3 { color: var(--muted); font-size: 13px; padding: 0 10px 4px; } .toolnav button { display: block; width: 100%; border: 0; background: none; text-align: left; font-weight: 500; padding: 6px 10px; white-space: normal; } .toolnav button:hover { background: var(--sunk); } .toolnav button[aria-current=page] { background: var(--accent-soft); font-weight: 650; }
+.post { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+@media (max-width: 1000px) { .toolwrap { grid-template-columns: minmax(0, 1fr); } .toolnav { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); } }
