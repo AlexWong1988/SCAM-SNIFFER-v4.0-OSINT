@@ -1,0 +1,4 @@
+# Keep the portable app byte-for-byte (Windows line endings, signed runtime)
+ScamSniffer-v4/** -text
+ScamSniffer-v4/runtime/** linguist-vendored
+ScamSniffer-v4/app/web/jsQR.js linguist-vendored

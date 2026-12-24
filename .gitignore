@@ -1,0 +1,8 @@
+# Case data must never be published
+**/data/
+*.db
+*.db-wal
+*.db-shm
+*.ssb
+__pycache__/
+*.pyc
